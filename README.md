@@ -30,4 +30,6 @@ Knesset OData API (`fetch_explanatory_notes.py`); gaps were researched by
 ChatGPT agents, whose bill links are in `agent-results/` and were downloaded
 and checked by `merge_agent_results.py`. Text is extracted automatically from
 the official Word/PDF files, so layout errors are possible. Older bills (before
-about 2007) are scans with poor OCR, so those entries are links only.
+about 2007) are scans: their notes were OCR'd with Tesseract's Hebrew model
+(`ocr_notes.py`) and are marked as OCR text; expect occasional misread letters.
+Bills where no notes section could be located are links only.
