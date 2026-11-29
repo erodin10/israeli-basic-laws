@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Build a git repo tracking the text history of Israel's Basic Laws (חוקי יסוד).
+
+Source: the Open Law Book (ספר החוקים הפתוח) on Hebrew Wikisource.
+Every Wikisource revision is converted to Markdown; a commit is made only when
+the *legal text* changed (category / link / formatting-only edits are skipped).
+Commits from all laws are replayed in chronological order.
+
+Usage:  python3 build_basic_laws.py [output_dir]
+"""
+import json, os, re, subprocess, sys, time, urllib.parse, urllib.request
+
+API = "https://he.wikisource.org/w/api.php"
+UA = "basic-laws-git-prototype/0.1 (research script)"
+CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".cache")
+
+
+def api(**params):
+    params |= {"format": "json", "formatversion": "2"}
+    url = API + "?" + urllib.parse.urlencode(params)
+    for attempt in range(5):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.load(r)
+        except Exception as e:
+            print("  retry:", e, file=sys.stderr)
+            time.sleep(10 * (attempt + 1))
+    raise RuntimeError("API failed: " + url)
+
+
+def list_basic_laws():
+    d = api(action="query", list="prefixsearch", pssearch="חוק-יסוד:", pslimit=100)
+    return sorted(p["title"] for p in d["query"]["prefixsearch"]
+                  if p["title"].startswith("חוק-יסוד:"))
+
+
+def fetch_revisions(title):
+    os.makedirs(CACHE, exist_ok=True)
+    cache = os.path.join(CACHE, re.sub(r'[\\/:*?"<>| ]', "_", title) + ".json")
+    if os.path.exists(cache):
+        return json.load(open(cache, encoding="utf-8"))
+    revs, cont = [], {}
+    while True:
+        d = api(action="query", prop="revisions", titles=title, rvslots="main",
+                rvprop="ids|timestamp|user|comment|content", rvlimit=50,
+                rvdir="newer", redirects=1, **cont)
+        page = d["query"]["pages"][0]
+        for r in page.get("revisions", []):
+            revs.append({"id": r["revid"], "ts": r["timestamp"], "user": r.get("user", ""),
+                         "comment": r.get("comment", ""),
+                         "text": r.get("slots", {}).get("main", {}).get("content", "")})
+        if "continue" not in d:
+            break
+        cont = d["continue"]
+        time.sleep(1.5)
+    json.dump(revs, open(cache, "w", encoding="utf-8"), ensure_ascii=False)
+    return revs
+
+
+# ---------- wikitext -> markdown ----------
+
+def split_args(inner):
+    """Split template body on top-level pipes."""
+    parts, depth, buf, i = [], 0, "", 0
+    while i < len(inner):
+        two = inner[i:i + 2]
+        if two in ("{{", "[["):
+            depth += 1; buf += two; i += 2; continue
+        if two in ("}}", "]]"):
+            depth -= 1; buf += two; i += 2; continue
+        if inner[i] == "|" and depth == 0:
+            parts.append(buf); buf = ""
+        else:
+            buf += inner[i]
+        i += 1
+    parts.append(buf)
+    return [p.strip() for p in parts]
+
+
+def positional(args):
+    return [a for a in args if not re.match(r"^[\w\-]+=", a)]
+
+
+def render_template(name, args):
+    name = name.strip().replace("_", " ")
+    pos = positional(args)
+    if name == "ח:כותרת":
+        return f"\n# {pos[0]}\n" if pos else ""
+    if name in ("ח:סעיף", "ח:סעיף*", "ח:סעיף מבוטל"):
+        num = pos[0] if pos else ""
+        head = pos[1] if len(pos) > 1 else ""
+        t = f"\n### סעיף {num}" + (f" – {head}" if head else "")
+        if name == "ח:סעיף מבוטל" or "בוטל" in head:
+            t += " *(בוטל)*"
+        return t + "\n"
+    if name in ("ח:קטע", "ח:קטע2", "ח:קטע3"):
+        return f"\n## {pos[1] if len(pos) > 1 else (pos[0] if pos else '')}\n"
+    if name == "ח:ת":
+        return "\n"
+    m = re.match(r"ח:(ת+)$", name)
+    if m:  # ח:תת, ח:תתת ... sub-clauses
+        depth = len(m.group(1)) - 2
+        return "\n" + "  " * depth + "- " + (pos[0] + " " if pos else "")
+    if name == "ח:חתימות":
+        return "\n---\n" + (pos[0] if pos else "") + "\n"
+    if name in ("ח:פנימי", "ח:חיצוני", "ח:הערה"):
+        return pos[1] if len(pos) > 1 else (pos[0] if pos else "")
+    if name == "ח:תיבה":
+        return pos[0] if pos else ""
+    if name in ("ח:הגדרה", "ח:מונח"):
+        return f"**{pos[0]}**" if pos else ""
+    return ""  # drop all other templates (navboxes, categories, layout)
+
+
+def expand_templates(text):
+    out, i = "", 0
+    while True:
+        start = text.find("{{", i)
+        if start < 0:
+            return out + text[i:]
+        out += text[i:start]
+        depth, j = 0, start
+        while j < len(text):
+            if text.startswith("{{", j): depth += 1; j += 2
+            elif text.startswith("}}", j):
+                depth -= 1; j += 2
+                if depth == 0: break
+            else: j += 1
+        inner = text[start + 2:j - 2]
+        args = split_args(inner)
+        rendered_args = [expand_templates(a) for a in args[1:]]
+        out += render_template(args[0], rendered_args)
+        i = j
+
+
+def wiki_to_md(text):
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    text = re.sub(r"<noinclude>.*?</noinclude>", "", text, flags=re.S)
+    text = re.sub(r"</?(includeonly|onlyinclude|span|div|center|small|big)[^>]*>", "", text)
+    text = re.sub(r"<br\s*/?>", " ", text)
+    text = re.sub(r"<ref[^>]*/>|<ref[^>]*>.*?</ref>", "", text, flags=re.S)
+    text = expand_templates(text)
+    text = re.sub(r"\[\[(?:קטגוריה|Category|File|קובץ|תמונה):[^\]]*\]\]", "", text)
+    text = re.sub(r"\[\[[^\]|]*\|([^\]]*)\]\]", r"\1", text)
+    text = re.sub(r"\[\[([^\]]*)\]\]", r"\1", text)
+    text = re.sub(r"\[https?://\S+ ([^\]]*)\]", r"\1", text)
+    text = re.sub(r"'''(.*?)'''", r"**\1**", text)
+    text = re.sub(r"''(.*?)''", r"*\1*", text)
+    text = re.sub(r"^(=+)\s*(.*?)\s*\1\s*$", lambda m: "#" * len(m.group(1)) + " " + m.group(2),
+                  text, flags=re.M)
+    text = re.sub(r"^__\w+__$", "", text, flags=re.M)
+    # normalize: Hebrew maqaf/geresh variants, whitespace
+    text = text.replace("־", "-").replace("״", '"').replace("׳", "'")
+    text = re.sub(r"[ \t]+", " ", text)
+    text = "\n".join(l.strip() for l in text.splitlines())
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text + "\n"
+
+
+def amendments(wikitext):
+    """Structured citations from the header box.
+
+    {{ח:תיבה|תשנ״א, 86|תיקון מס׳ 5|URL}}, {{ח:תיבה|90|...}} -> page 90 inherits year תשנ״א.
+    Returns a list of dicts: cite (ס"ח <year>, <page>), label, url.
+    """
+    head = wikitext.split("{{ח:סוגר}}")[0]
+    out, year = [], ""
+    for m in re.finditer(r"\{\{ח:תיבה\|([^|}]*)\|?([^|}]*)\|?([^|}]*)\}\}", head):
+        ref = m.group(1).replace("ס״ח", "").replace('ס"ח', "").strip()
+        ref = ref.replace("״", '"').replace("׳", "'")
+        if "," in ref:
+            year, page = (s.strip() for s in ref.rsplit(",", 1))
+        else:
+            page = ref
+        label = m.group(2).strip().replace("־", "-").replace("״", '"').replace("׳", "'")
+        out.append({"cite": f'ס"ח {year}, {page}' if year else page,
+                    "label": label or "?", "url": m.group(3).strip()})
+    return out
+
+
+def amendment_key(a):
+    return (a["cite"], a["label"])
+
+
+def slug(title):
+    s = title.replace("חוק-יסוד:", "").strip()
+    return re.sub(r'[\\/:*?"<>|]', "", s).replace(" ", "_") + ".md"
+
+
+# ---------- git replay ----------
+
+def git(repo, *args, env=None):
+    subprocess.run(["git", "-C", repo, *args], check=True, env=env,
+                   stdout=subprocess.DEVNULL)
+
+
+def main():
+    repo = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "basic-laws")
+    if os.path.exists(os.path.join(repo, ".git")):
+        sys.exit(f"{repo} already exists; delete it to rebuild")
+    os.makedirs(os.path.join(repo, "laws"), exist_ok=True)
+    git(repo, "init", "-q", "-b", "main")
+
+    events = []
+    for title in list_basic_laws():
+        print("fetching", title)
+        revs = fetch_revisions(title)
+        last = None
+        for r in revs:
+            if r["text"].lstrip().upper().startswith("#REDIRECT") or r["text"].startswith("#הפניה"):
+                continue
+            md = wiki_to_md(r["text"])
+            if md == last or len(md) < 80:
+                continue
+            last = md
+            events.append((r["ts"], title, r, md))
+        print(f"  {len(revs)} wiki revisions -> {sum(1 for e in events if e[1]==title)} text changes")
+
+    events.sort(key=lambda e: e[0])
+    seen = {}          # title -> set of amendment keys already committed
+    stats = {"amend": 0, "edit": 0, "init": 0}
+    for ts, title, r, md in events:
+        path = os.path.join(repo, "laws", slug(title))
+        cites = amendments(r["text"])
+        front = "---\n" + f"title: {json.dumps(title, ensure_ascii=False)}\n" + \
+                f"source: https://he.wikisource.org/w/index.php?oldid={r['id']}\n"
+        if cites:
+            front += "amendments:\n" + "".join(
+                f"  - cite: {json.dumps(c['cite'], ensure_ascii=False)}\n    label: {json.dumps(c['label'], ensure_ascii=False)}\n" +
+                (f"    pdf: {json.dumps(c['url'])}\n" if c["url"] else "") for c in cites)
+        front += "---\n"
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(front + md)
+        git(repo, "add", "-A")
+        comment = re.sub(r"\[\[[^\]|]*\|([^\]]*)\]\]", r"\1", r["comment"]).strip() or "(no edit summary)"
+        prev = seen.get(title)
+        new = [c for c in cites if prev is not None and amendment_key(c) not in prev]
+        seen[title] = (prev or set()) | {amendment_key(c) for c in cites}
+        trailers = f"Wikisource-Revision: {r['id']}\nWikisource-Editor: {r['user']}\n"
+        if prev is None:
+            stats["init"] += 1
+            subject = f"{title}: נוסח ראשון" + (f" (כולל {len(cites)} פרסומים, אחרון: {cites[-1]['label']} – {cites[-1]['cite']})" if cites else "")
+        elif new:
+            stats["amend"] += 1
+            subject = f"{title}: " + "; ".join(f"{c['label']} ({c['cite']})" for c in new)
+            trailers += "".join(f"Amendment: {c['label']} | {c['cite']} | {c['url']}\n" for c in new)
+        else:
+            stats["edit"] += 1
+            subject = f"{title}: עריכת נוסח (ללא תיקון חדש)"
+        msg = f"{subject}\n\nWikisource edit summary: {comment}\n\n{trailers}"
+        env = os.environ | {"GIT_AUTHOR_DATE": ts, "GIT_COMMITTER_DATE": ts,
+                            "GIT_AUTHOR_NAME": r["user"] or "unknown",
+                            "GIT_AUTHOR_EMAIL": "wikisource@invalid",
+                            "GIT_COMMITTER_NAME": "basic-laws-bot",
+                            "GIT_COMMITTER_EMAIL": "bot@invalid"}
+        subprocess.run(["git", "-C", repo, "commit", "-q", "--allow-empty-message", "-F", "-"],
+                       input=msg.encode(), env=env, check=True)
+
+    readme = """# חוקי היסוד – היסטוריית נוסח ב-git
+
+Each file in `laws/` is one Basic Law. Each commit is a change to its text,
+taken from the revision history of the Open Law Book on Hebrew Wikisource
+(ספר החוקים הפתוח), dated by the Wikisource edit time.
+
+**Not an official source.** The binding text is the one published in רשומות.
+Commit dates are wiki edit dates, not publication/effective dates; see the
+`amendments` list in each file's front-matter for the ס"ח citations.
+
+    git log --follow -p laws/הכנסת.md                # every change to one law
+    git blame laws/הממשלה.md                         # who/when for each line
+    git show $(git rev-list -1 --before=2015-01-01 main):laws/הממשלה.md
+"""
+    open(os.path.join(repo, "README.md"), "w", encoding="utf-8").write(readme)
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-q", "-m", "Add README")
+    print(f"\nDone: {len(events)} commits in {repo} {stats}")
+
+
+if __name__ == "__main__":
+    main()
