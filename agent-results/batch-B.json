@@ -1,0 +1,13 @@
+[
+ {"pub":"6_lsr_210197","bill":149912,"issue":"הצעות חוק 702","docs":[],"note":"לא אותר מסמך קריאה ראשונה"},
+ {"pub":"13_lsr_211263","bill":159524,"issue":"הצעות חוק 2362","docs":["https://fs.knesset.gov.il/13/law/13_ls1_291217.pdf"]},
+ {"pub":"13_lsr_211252","bill":159512,"issue":"הצעות חוק 2499, עמ' 537","docs":["https://fs.knesset.gov.il/13/law/13_ls1_566019.pdf"],"note":"הסריקה כוללת מבוא משותף לשלוש הצעות; סעיפי התיקון הממשלתי חסרים בה"},
+ {"pub":"15_lsr_300164","bill":165486,"issue":"הצעות חוק 2817, עמ' 518","docs":["https://fs.knesset.gov.il/15/law/15_ls1_515048.PDF"]},
+ {"pub":"15_lsr_300283","bill":169934,"issue":"הצעות חוק 2954, עמ' 354","docs":["https://fs.knesset.gov.il/15/law/15_ls1_566085.pdf"]},
+ {"cite":"ס\"ח תשפ\"ה, 10","law":"ירושלים_בירת_ישראל","bill":2201428,"issue":"הצעות חוק הכנסת 1043, עמ' 274","docs":["https://fs.knesset.gov.il/25/law/25_ls1_4683299.pdf"],"extra":["https://fs.knesset.gov.il/25/law/25_lst_1841858.docx","https://fs.knesset.gov.il/25/law/25_lst_2757790.pdf"],"note":"מוזגה עם הצעה 2207137 (פ/3570/25)"},
+ {"cite":"ס\"ח תשע\"ח, 898","law":"ישראל_–_מדינת_הלאום_של_העם_היהודי","bill":565913,"issue":"הצעות חוק הכנסת 768, עמ' 134","docs":["https://fs.knesset.gov.il/20/law/20_ls1_491422.pdf"],"extra":["https://fs.knesset.gov.il/20/law/20_lst_313350.docx"]},
+ {"cite":"ס\"ח תשפ\"ו, 3543","law":"לימוד_תורה","bill":2198907,"issue":"הצעות חוק הכנסת 1206, עמ' 292","docs":["https://fs.knesset.gov.il/25/law/25_ls1_13857452.pdf"],"extra":["https://fs.knesset.gov.il/25/law/25_lst_1589172.docx"]},
+ {"pub":"11_lsr_211781","bill":174515,"issue":"הצעות חוק 1707, עמ' 53","docs":["https://fs.knesset.gov.il/11/law/11_ls1_291619.PDF"]},
+ {"pub":"16_lsr_299669","bill":26983,"issue":"הצעות חוק הכנסת 86, עמ' 180","docs":["https://fs.knesset.gov.il/16/law/16_lst_567582.doc"],"note":"דברי ההסבר מתוך ההצעה לקריאה הטרומית; מסמך הקריאה הראשונה לא אותר"},
+ {"pub":"16_lsr_299862","bill":77997,"issue":"הצעות חוק 3185, עמ' 949","docs":["https://fs.knesset.gov.il/16/law/16_lst_567561.doc"],"note":"דברי ההסבר מתוך ההצעה לקריאה הטרומית; מסמך הקריאה הראשונה לא אותר"}
+]

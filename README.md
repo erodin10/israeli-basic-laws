@@ -21,3 +21,13 @@ Commit dates are wiki edit dates, not publication/effective dates; see the
 Law texts and amendment metadata come from Hebrew Wikisource (ספר החוקים הפתוח)
 and are available under CC BY-SA 4.0; this repository is distributed under the
 same license. Commit authors are the Wikisource editors of each revision.
+
+## דברי הסבר
+
+`explanatory-notes/<law>/` holds the explanatory notes of the bill behind each
+amendment, with a `README.md` table per law. Bills were matched through the
+Knesset OData API (`fetch_explanatory_notes.py`); gaps were researched by
+ChatGPT agents, whose bill links are in `agent-results/` and were downloaded
+and checked by `merge_agent_results.py`. Text is extracted automatically from
+the official Word/PDF files, so layout errors are possible. Older bills (before
+about 2007) are scans with poor OCR, so those entries are links only.
