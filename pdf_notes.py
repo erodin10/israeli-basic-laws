@@ -6,7 +6,6 @@ column first, Hebrew RTL), each with a narrow margin label such as "סעיף 3".
 The box label "דברי הסבר" is printed on every such page.
 """
 import re
-import pypdf
 
 LABEL = re.compile(r"^(סעיף|סעיפים|כללי|לסעיף|לסעיפים|פרק)\b")
 
@@ -92,6 +91,7 @@ def _render_column(col):
 
 
 def notes_from_pdf(path):
+    import pypdf
     reader = pypdf.PdfReader(path)
     sections = []
     for page in reader.pages:
