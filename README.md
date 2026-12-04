@@ -1,8 +1,8 @@
 # חוקי היסוד – היסטוריית נוסח ב-git
 
-Each file in `laws/` is one Basic Law. Each commit is a change to its text,
-taken from the revision history of the Open Law Book on Hebrew Wikisource
-(ספר החוקים הפתוח), dated by the Wikisource edit time.
+Each file in `laws/` tracks a Basic Law. The reconstructed history records
+changes to its text and amendment citations from the Open Law Book on Hebrew
+Wikisource (ספר החוקים הפתוח), dated by the Wikisource edit time.
 
 **Not an official source.** The binding text is the one published in רשומות.
 Commit dates are wiki edit dates, not publication/effective dates; see the
@@ -14,7 +14,19 @@ Commit dates are wiki edit dates, not publication/effective dates; see the
 
 ## Rebuild
 
+Reconstruct the Wikisource history in a new or empty directory with
+
     python3 build_basic_laws.py out-dir
+
+From this checkout, the following commands refresh the explanatory-note indexes,
+fill gaps from the research manifests, and validate local citations and links.
+The scripts preserve existing note files and their index labels.
+
+    python3 fetch_explanatory_notes.py
+    python3 merge_agent_results.py
+    python3 scripts/validate.py
+
+See [DEPENDENCIES.md](DEPENDENCIES.md) for PDF, Word and optional OCR tools.
 
 ## License
 

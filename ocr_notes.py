@@ -6,22 +6,28 @@ set TESSDATA_PREFIX if it is not in tesseract's default folder) and PyMuPDF.
 Usage (repo root):  python3 ocr_notes.py
 """
 import glob, os, re, subprocess, sys, tempfile
-from fetch_explanatory_notes import cached, get, OUT
+from fetch_explanatory_notes import cached_document, OUT
+from pdf_notes import page_indices
 
-PLACEHOLDER = "*הטקסט לא חולץ"
-HEADING = re.compile(r"^\s*ד\s*ב\s*ר\s*י\s+ה\s*ס\s*ב\s*ר\s*$", re.M)
+PLACEHOLDER = "*הטקסט לא חולץ (סריקה"
+BILL_PDF = re.compile(
+    r"<(https://fs\.knesset\.gov\.il/+[0-9]+/law/[^>]+?\.pdf)>"
+    r"(?: \(עמודי PDF (\d+)–(\d+)\))?", re.I
+)
 
 
-def ocr_pdf(data):
+def ocr_pdf(data, page_range=None):
     import pymupdf
     pages = []
-    with tempfile.TemporaryDirectory() as d:
-        doc = pymupdf.open(stream=data, filetype="pdf")
-        for i, page in enumerate(doc):
+    with tempfile.TemporaryDirectory() as d, pymupdf.open(stream=data, filetype="pdf") as doc:
+        for i in page_indices(len(doc), page_range):
+            page = doc[i]
             png = os.path.join(d, f"p{i}.png")
             page.get_pixmap(dpi=300).save(png)
             r = subprocess.run(["tesseract", png, "-", "-l", "heb", "--psm", "3"],
                                capture_output=True, text=True)
+            if r.returncode:
+                raise RuntimeError(f"Tesseract failed on PDF page {i + 1}: {r.stderr.strip()}")
             pages.append(r.stdout)
     return pages
 
@@ -45,19 +51,39 @@ def _is_heading(line):
 
 
 # next bill on the same booklet page: "[493]" number, or a bill/law title line
-NEXT_BILL = re.compile(r"\[\s*\d{2,4}\s*\]|^\s*\*\s*הצעת|^\s*(הצעת\s+)?חוק[-\s]*(יסוד)?[^\n]{0,80}[,\-–]\s*ה?תש", re.M)
+NEXT_BILL = re.compile(
+    r"^[ \t]*(?:\[[ \t]*\d{2,4}[ \t]*\]"
+    r"|(?:\*[ \t]*)?(?:הצעת[ \t]+)?חוק[^\n]{0,80},[ \t]*ה?תש[א-ת״'\x22׳]{1,6}[ \t]*[־–-]+[ \t]*\d{4}[*. \t]*$)",
+    re.M,
+)
+
+
+# A page without its own heading may start directly with explanatory prose.
+# Requiring an identifiable opening prevents copying statutory clauses above notes.
+CONTINUED_NOTES = re.compile(
+    r"^(?:מוצע\s+(?:כי|ל[א-ת]+)|(?:לפי|על פי)\s+(?:ההצעה|המוצע)|"
+    r"מטרת\s+(?:התיקון|ההצעה|ההוראה)|המשך\s+דברי\s+הה?סבר)\b"
+)
 
 
 def notes_from_ocr(pages):
     """Collect the text after each 'דברי הסבר' heading, page by page,
     stopping where the next bill in the booklet begins."""
     parts = []
+    previous_page_had_notes = False
     for text in pages:
         lines = text.splitlines()
         idx = next((i for i, l in enumerate(lines) if _is_heading(l)), None)
-        if idx is None:
-            continue
-        body = "\n".join(lines[idx + 1:])
+        if idx is None and previous_page_had_notes and CONTINUED_NOTES.match(text.lstrip()):
+            body = text
+        else:
+            if parts and NEXT_BILL.search("\n".join(lines[:idx])):
+                break
+            if idx is None:
+                previous_page_had_notes = False
+                continue
+            body = "\n".join(lines[idx + 1:])
+        previous_page_had_notes = True
         nb = NEXT_BILL.search(body)
         if nb:
             body = body[:nb.start()]
@@ -66,6 +92,8 @@ def notes_from_ocr(pages):
         lines = [l for l in lines if not re.fullmatch(r"[\d\W_]{0,6}", l)
                  and not l.startswith("המחיר")]
         parts.append("\n".join(lines))
+        if nb:
+            break
     text = "\n\n".join(parts)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return text or None
@@ -79,15 +107,15 @@ def main():
         content = open(nf, encoding="utf-8").read()
         if PLACEHOLDER not in content:
             continue
-        links = re.findall(r"<(https://fs\.knesset\.gov\.il[^>]+\.pdf)>", content, re.I)
+        links = BILL_PDF.findall(content)
+        links.sort(key=lambda link: "_lst_" in link[0].lower())
         text, src = None, None
-        for url in links:
-            if "_lst_" in url:
-                continue  # preliminary-reading files are tried only if nothing else works
-            data = cached(os.path.basename(url), lambda: get(url, binary=True))
+        for url, first, last in links:
+            data = cached_document(url)
             if not data:
                 continue
-            text = notes_from_ocr(ocr_pdf(data))
+            page_range = (int(first), int(last)) if first else None
+            text = notes_from_ocr(ocr_pdf(data, page_range=page_range))
             if text:
                 src = url
                 break
@@ -98,9 +126,10 @@ def main():
             continue
         stats["ocr_text"] += 1
         print("  ok:", name)
+        stage = " (קריאה טרומית)" if "_lst_" in src.lower() else ""
         content = content.replace(
             content[content.index(PLACEHOLDER):],
-            f"*טקסט שחולץ ב-OCR (Tesseract, עברית) מהסריקה {os.path.basename(src)}; "
+            f"*טקסט שחולץ ב-OCR (Tesseract, עברית) מהסריקה {os.path.basename(src)}{stage}; "
             "ייתכנו שגיאות זיהוי.*\n\n" + text + "\n")
         open(nf, "w", encoding="utf-8").write(content)
         readme = os.path.join(os.path.dirname(nf), "README.md")

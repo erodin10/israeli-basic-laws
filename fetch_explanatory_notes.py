@@ -4,12 +4,15 @@
 For each amendment in a law's front-matter, the official PDF link
 (fs.knesset.gov.il/.../X_lsr_NNNN.pdf) is matched to its bill in the Knesset
 OData API (KNS_DocumentBill). The first-reading bill (הצעת חוק לקריאה הראשונה)
-is downloaded as Word, converted with macOS `textutil`, and everything from
-the "דברי הסבר" heading on is saved to explanatory-notes/<law>/.
+is downloaded as Word/RTF or PDF. Notes are saved to explanatory-notes/<law>/.
+Existing notes and their index labels are preserved on subsequent runs.
 
-Usage (from the repo root, macOS):  python3 fetch_explanatory_notes.py
+Usage (from the repo root):  python3 fetch_explanatory_notes.py
 """
-import glob, json, os, re, subprocess, sys, tempfile, time, urllib.parse, urllib.request
+import glob, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.parse, urllib.request
+from contextlib import contextmanager
+from pathlib import Path
+
 import yaml
 from pdf_notes import notes_from_pdf
 
@@ -35,32 +38,85 @@ def get(url, binary=False):
 
 def odata(entity, flt):
     url = f"{ODATA}/{entity}()?" + urllib.parse.urlencode({"$filter": flt, "$format": "json"})
-    d = get(url)
-    return d["value"] if d else []
+    rows = []
+    while url:
+        d = get(url)
+        if d is None:
+            raise RuntimeError(f"Knesset OData request failed: {entity}, {flt}")
+        rows.extend(d["value"])
+        next_url = d.get("odata.nextLink") or d.get("@odata.nextLink")
+        url = urllib.parse.urljoin(url, next_url) if next_url else None
+    return rows
 
 
-def cached(key, fn):
+@contextmanager
+def atomic_output(path, mode, encoding=None):
+    # Keep the previous file visible until the complete replacement is closed.
+    with tempfile.TemporaryDirectory(dir=path.parent) as work:
+        temporary = Path(work) / path.name
+        with temporary.open(mode, encoding=encoding) as output:
+            yield output
+        temporary.replace(path)
+
+
+def cached(key, fn, valid=bool):
     os.makedirs(CACHE, exist_ok=True)
-    p = os.path.join(CACHE, re.sub(r"[^\w.-]", "_", key))
-    if os.path.exists(p):
-        return open(p, "rb").read()
+    path = Path(CACHE) / re.sub(r"[^\w.-]", "_", key)
+    if path.is_file():
+        data = path.read_bytes()
+        if valid(data):
+            return data
     data = fn()
-    if data:
-        open(p, "wb").write(data)
+    if not valid(data):
+        return None
+    with atomic_output(path, "wb") as output:
+        output.write(data)
     return data
 
 
+def cached_document(url):
+    filename = os.path.basename(urllib.parse.urlsplit(url).path)
+    if filename.lower().endswith(".pdf"):
+        # Some official URLs return an HTML maintenance page with HTTP 200.
+        # A partial transfer can have a PDF header but no end-of-file marker.
+        def complete_pdf(data):
+            return bool(data and b"%PDF-" in data[:1024] and b"%%EOF" in data[-4096:])
+        return cached(filename, lambda: get(url, binary=True), valid=complete_pdf)
+    return cached(filename, lambda: get(url, binary=True))
+
+
 def doc_to_text(data, ext):
-    with tempfile.TemporaryDirectory() as d:
-        src, dst = os.path.join(d, "in." + ext), os.path.join(d, "out.txt")
-        open(src, "wb").write(data)
-        r = subprocess.run(["textutil", "-convert", "txt", "-output", dst, src],
-                           capture_output=True)
-        return open(dst, encoding="utf-8", errors="replace").read() if r.returncode == 0 else ""
+    with tempfile.TemporaryDirectory() as work:
+        directory = Path(work)
+        src = directory / ("bill." + ext)
+        dst = directory / "bill.txt"
+        src.write_bytes(data)
+        if converter := shutil.which("textutil"):
+            command = [converter, "-convert", "txt", "-output", dst, src]
+        elif converter := shutil.which("libreoffice") or shutil.which("soffice"):
+            profile = (directory / "profile").as_uri()
+            command = [converter, f"-env:UserInstallation={profile}", "--headless",
+                       "--convert-to", "txt:Text (encoded):UTF8", "--outdir", directory, src]
+        else:
+            print("Cannot read Word/RTF: install LibreOffice Writer (libreoffice or soffice on PATH) "
+                  "or use macOS textutil.", file=sys.stderr)
+            return None
+        try:
+            result = subprocess.run(command, capture_output=True, timeout=90)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f"Word/RTF conversion failed: {exc}", file=sys.stderr)
+            return None
+        if result.returncode or not dst.is_file():
+            print(f"{converter} could not convert the .{ext} document.", file=sys.stderr)
+            return None
+        return dst.read_text(encoding="utf-8-sig", errors="replace")
 
 
 def notes_section(text):
-    m = re.search(r"^\s*דברי\s*-?\s*הסבר\s*$", text, flags=re.M) or re.search(r"דברי\s*-?\s*הסבר", text)
+    if not text:
+        return None
+    # A reference to explanatory notes within a bill is not a section heading.
+    m = re.search(r"^[^\S\n]*דברי\s*[-־–]?\s*הסבר[^\S\n]*(?:$|:[^\S\n]*)", text, re.M)
     if not m:
         return None
     body = text[m.end():]
@@ -70,16 +126,24 @@ def notes_section(text):
 
 
 def bill_for_pdf(url):
-    stem = os.path.splitext(os.path.basename(urllib.parse.urlparse(url).path))[0]
-    key = f"docbill_{stem}.json"
+    filename = os.path.basename(urllib.parse.urlparse(url).path)
+    stem = os.path.splitext(filename)[0]
+    # v1 cached transport failures as empty result sets.
+    key = f"v2_docbill_{stem}.json"
     raw = cached(key, lambda: json.dumps(
         odata("KNS_DocumentBill", f"substringof('{stem}',FilePath)")).encode())
     rows = json.loads(raw)
-    return rows[0]["BillID"] if rows else None
+    bill_ids = {
+        row["BillID"] for row in rows
+        if os.path.basename(urllib.parse.urlparse(row["FilePath"]).path).casefold() == filename.casefold()
+    }
+    if len(bill_ids) > 1:
+        raise ValueError(f"Conflicting BillIDs for {filename}: {sorted(bill_ids)}")
+    return next(iter(bill_ids), None)
 
 
 def first_reading(bill_id):
-    raw = cached(f"bill_{bill_id}.json", lambda: json.dumps(
+    raw = cached(f"v2_bill_{bill_id}.json", lambda: json.dumps(
         {"bill": odata("KNS_Bill", f"BillID eq {bill_id}"),
          "docs": odata("KNS_DocumentBill", f"BillID eq {bill_id}")}).encode())
     d = json.loads(raw)
@@ -96,63 +160,127 @@ def slug(s):
     return re.sub(r'[\\/:*?"<>|]', "", s).replace(" ", "_")
 
 
+def indexed_notes(index):
+    if not index.exists():
+        return {}
+    # Preserve curated labels such as OCR and parliamentary debate. Filenames
+    # can contain parentheses, so delimit the cell with the table separator.
+    cells = re.findall(r"\| (\[[^\]\n]+\]\(([^|\n]+\.md)\)) \|$",
+                       index.read_text(encoding="utf-8"), re.M)
+    return {name: cell for cell, name in cells}
+
+
+def recovered_cell(note_file):
+    body = note_file.read_text(encoding="utf-8").partition("\n---\n")[2].strip()
+    if body.startswith("*הטקסט לא חולץ"):
+        label = "קישורים בלבד"
+    elif body.startswith("> לא נמצאו דברי הסבר כתובים"):
+        label = "הצגה בכנסת (קישורים)"
+    elif "*טקסט שחולץ ב-OCR" in body:
+        label = "קריאה (OCR)"
+    else:
+        label = "קריאה" if body else "מסמך"
+    return f"[{label}]({note_file.name})"
+
+
+def publications_for_targeted_extraction():
+    # These booklets need the page range or mixed-bill handling in the merge step.
+    selected = set()
+    for source in Path("agent-results").glob("*.json"):
+        batch = json.loads(source.read_text(encoding="utf-8"))
+        if isinstance(batch, list):
+            selected.update(item["pub"] for item in batch
+                            if item.get("pub") and (item.get("pages") or item.get("mixed_bills")))
+    return selected
+
+
 def main():
-    stats = {"ok": 0, "no_bill": 0, "no_doc": 0, "no_notes": 0}
+    stats = {"existing": 0, "non_bill": 0, "ok": 0, "no_bill": 0, "no_doc": 0, "no_notes": 0, "unreadable": 0}
+    targeted = publications_for_targeted_extraction()
     for path in sorted(sys.argv[1:] or glob.glob("laws/*.md")):
         fm = yaml.safe_load(open(path, encoding="utf-8").read().split("---\n")[1])
         law = os.path.splitext(os.path.basename(path))[0]
+        law_dir = Path(OUT) / law
+        index = law_dir / "README.md"
+        existing_cells = indexed_notes(index)
         rows = []
         print(fm["title"])
         for a in fm.get("amendments") or []:
             url, label, cite = a.get("pdf"), a["label"], a["cite"]
-            status, note_file = "", None
-            bill_id = bill_for_pdf(url) if url and "_lsr_" in url and "_ec_" not in url else None
             if label in ('ת"ט', "?"):
-                continue  # corrections notices have no bill
+                continue  # correction notices have no bill
+            prefix = cite.replace("״", '"').split(" ", 1)[0]
+            if prefix in ('בג"ץ', 'י"פ'):
+                status = "פסק דין" if prefix == 'בג"ץ' else "הודעה"
+                rows.append((label, cite, url, status))
+                stats["non_bill"] += 1
+                continue
+            note_file = law_dir / (slug(f"{cite} {label}") + ".md")
+            if note_file.is_file():
+                cell = existing_cells.get(note_file.name) or recovered_cell(note_file)
+                rows.append((label, cite, url, cell))
+                stats["existing"] += 1
+                continue
+            if url and Path(urllib.parse.urlsplit(url).path).stem in targeted:
+                rows.append((label, cite, url, "ממתין לעיבוד מסמכי המקור"))
+                continue
+            bill_id = bill_for_pdf(url) if url and "_lsr_" in url and "_ec_" not in url else None
             if not bill_id:
                 stats["no_bill"] += 1; status = "לא נמצאה הצעת חוק"
             else:
                 bill, docs = first_reading(bill_id)
                 text = None
+                unreadable = False
                 for doc in docs:
-                    data = cached(os.path.basename(doc["FilePath"]),
-                                  lambda: get(doc["FilePath"], binary=True))
-                    if data:
-                        ext = os.path.splitext(doc["FilePath"])[1].lower().lstrip(".")
-                        if ext == "pdf":
-                            with tempfile.NamedTemporaryFile(suffix=".pdf") as tf:
-                                tf.write(data); tf.flush()
-                                try:
-                                    text = notes_from_pdf(tf.name)
-                                except Exception as e:
-                                    print("  pdf error:", e, file=sys.stderr); text = None
-                        else:
-                            text = notes_section(doc_to_text(data, ext))
-                        if text:
-                            src = doc["FilePath"]; break
+                    src = doc["FilePath"]
+                    data = cached_document(src)
+                    if not data:
+                        unreadable = True
+                        continue
+                    ext = os.path.splitext(src)[1].lower().lstrip(".")
+                    if ext == "pdf":
+                        with tempfile.NamedTemporaryFile(suffix=".pdf") as tf:
+                            tf.write(data)
+                            tf.flush()
+                            try:
+                                text = notes_from_pdf(tf.name)
+                            except Exception as e:
+                                print(f"Could not read {src}: {e}", file=sys.stderr)
+                                unreadable = True
+                    else:
+                        document = doc_to_text(data, ext)
+                        if document is None:
+                            unreadable = True
+                            continue
+                        text = notes_section(document)
+                    if text:
+                        break
                 if not docs:
                     stats["no_doc"] += 1; status = "אין מסמך קריאה ראשונה"
+                elif not text and unreadable:
+                    stats["unreadable"] += 1; status = "לא ניתן היה לקרוא את מסמכי ההצעה במלואם"
                 elif not text:
                     stats["no_notes"] += 1; status = "לא אותרו דברי הסבר במסמך"
                 else:
                     stats["ok"] += 1
-                    os.makedirs(os.path.join(OUT, law), exist_ok=True)
-                    note_file = os.path.join(OUT, law, slug(f"{cite} {label}") + ".md")
-                    with open(note_file, "w", encoding="utf-8") as f:
+                    law_dir.mkdir(parents=True, exist_ok=True)
+                    source_format = {"pdf": "PDF", "rtf": "RTF"}.get(ext, "Word")
+                    status = f"[קריאה]({note_file.name})"
+                    existing_cells[note_file.name] = status
+                    with atomic_output(note_file, "w", encoding="utf-8") as f:
                         f.write(f"# דברי הסבר – {label}\n\n"
                                 f"- חוק: {fm['title']}\n- פרסום: {cite} ([PDF]({url}))\n"
                                 f"- הצעת החוק: {bill.get('Name','')}\n"
                                 f"- מקור: [{os.path.basename(src)}]({src}) "
                                 f"(Knesset BillID {bill_id})\n\n"
-                                "> טקסט שחולץ אוטומטית מקובץ Word של הצעת החוק; ייתכנו שגיאות עימוד. "
+                                f"> טקסט שחולץ אוטומטית מקובץ {source_format} של הצעת החוק; ייתכנו שגיאות עימוד. "
                                 "הנוסח המחייב הוא זה שבפרסום הרשמי.\n\n---\n\n" + text + "\n")
-            rows.append((label, cite, url, note_file, status))
+            rows.append((label, cite, url, status))
         if rows:
-            os.makedirs(os.path.join(OUT, law), exist_ok=True)
-            with open(os.path.join(OUT, law, "README.md"), "w", encoding="utf-8") as f:
+            law_dir.mkdir(parents=True, exist_ok=True)
+            with atomic_output(index, "w", encoding="utf-8") as f:
                 f.write(f"# {fm['title']} – תיקונים ודברי הסבר\n\n| תיקון | פרסום | דברי הסבר |\n|---|---|---|\n")
-                for label, cite, url, nf, st in rows:
-                    link = f"[קריאה]({os.path.basename(nf)})" if nf else st
+                for label, cite, url, link in rows:
                     pub = f"[{cite}]({url})" if url else cite
                     f.write(f"| {label} | {pub} | {link} |\n")
     print(stats)

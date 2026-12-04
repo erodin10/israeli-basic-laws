@@ -4,12 +4,12 @@ Python 3.10+. All scripts run from the repo root.
 
 ## Core (build + notes pipeline)
 
-    pip install pyyaml pypdf
+    pip install pyyaml
 
 | Package | Used by |
 |---|---|
 | `pyyaml` | reading `amendments` front-matter (`fetch_explanatory_notes.py`, `merge_agent_results.py`) |
-| `pypdf` | extracting text layer from Knesset bill PDFs (`pdf_notes.py`) |
+| Poppler (`pdftotext`) | reading Hebrew words and column coordinates in Knesset PDFs (`pdf_notes.py`); install `poppler-utils` on Debian/Ubuntu or `poppler` with Homebrew on macOS |
 
 ## OCR (optional, only `ocr_notes.py`)
 
@@ -21,8 +21,9 @@ Python 3.10+. All scripts run from the repo root.
 ## Platform notes
 
 - `build_basic_laws.py` needs only the standard library plus `git`.
-- `doc_to_text` uses macOS `textutil` for Word/RTF; on Linux install
-  `libreoffice` and adapt the call (one subprocess invocation in
-  `fetch_explanatory_notes.py`).
+- Word/RTF extraction uses macOS `textutil` or LibreOffice Writer. On Linux,
+  install the distribution’s LibreOffice Writer package (e.g. `libreoffice-writer`
+  on Debian/Ubuntu) and ensure `libreoffice` or `soffice` is on PATH.
+  If conversion is unavailable, the fetcher tries the remaining documents for the bill.
 - Network sources: he.wikisource.org (API), knesset.gov.il (OData +
   fs.knesset.gov.il files), supremedecisions.court.gov.il.

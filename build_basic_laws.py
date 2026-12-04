@@ -3,12 +3,12 @@
 
 Source: the Open Law Book (ספר החוקים הפתוח) on Hebrew Wikisource.
 Every Wikisource revision is converted to Markdown; a commit is made only when
-the *legal text* changed (category / link / formatting-only edits are skipped).
+the rendered text or its amendment citations change.
 Commits from all laws are replayed in chronological order.
 
 Usage:  python3 build_basic_laws.py [output_dir]
 """
-import json, os, re, subprocess, sys, time, urllib.parse, urllib.request
+import json, os, re, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 
 API = "https://he.wikisource.org/w/api.php"
 UA = "basic-laws-git-prototype/0.1 (research script)"
@@ -38,8 +38,17 @@ def list_basic_laws():
 def fetch_revisions(title):
     os.makedirs(CACHE, exist_ok=True)
     cache = os.path.join(CACHE, re.sub(r'[\\/:*?"<>| ]', "_", title) + ".json")
-    if os.path.exists(cache):
-        return json.load(open(cache, encoding="utf-8"))
+    try:
+        with open(cache, encoding="utf-8") as f:
+            cached = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        cached = []
+    if cached:
+        data = api(action="query", prop="revisions", titles=title, redirects=1,
+                   rvprop="ids", rvdir="older", rvlimit=1)
+        latest = data["query"]["pages"][0].get("revisions", [])
+        if latest and latest[0]["revid"] == cached[-1]["id"]:
+            return cached
     revs, cont = [], {}
     while True:
         d = api(action="query", prop="revisions", titles=title, rvslots="main",
@@ -54,7 +63,11 @@ def fetch_revisions(title):
             break
         cont = d["continue"]
         time.sleep(1.5)
-    json.dump(revs, open(cache, "w", encoding="utf-8"), ensure_ascii=False)
+    with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
+        snapshot = os.path.join(tmp, "revisions.json")
+        with open(snapshot, "w", encoding="utf-8") as f:
+            json.dump(revs, f, ensure_ascii=False)
+        os.replace(snapshot, cache)
     return revs
 
 
@@ -140,6 +153,8 @@ def wiki_to_md(text):
     text = re.sub(r"</?(includeonly|onlyinclude|span|div|center|small|big)[^>]*>", "", text)
     text = re.sub(r"<br\s*/?>", " ", text)
     text = re.sub(r"<ref[^>]*/>|<ref[^>]*>.*?</ref>", "", text, flags=re.S)
+    # Only the clause templates set Markdown list depth.
+    text = re.sub(r"^[ \t]+", "", text, flags=re.M)
     text = expand_templates(text)
     text = re.sub(r"\[\[(?:קטגוריה|Category|File|קובץ|תמונה):[^\]]*\]\]", "", text)
     text = re.sub(r"\[\[[^\]|]*\|([^\]]*)\]\]", r"\1", text)
@@ -152,9 +167,12 @@ def wiki_to_md(text):
     text = re.sub(r"^__\w+__$", "", text, flags=re.M)
     # normalize: Hebrew maqaf/geresh variants, whitespace
     text = text.replace("־", "-").replace("״", '"').replace("׳", "'")
-    text = re.sub(r"[ \t]+", " ", text)
-    text = "\n".join(l.strip() for l in text.splitlines())
-    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    lines = []
+    for line in text.splitlines():
+        indent = re.match(r"^ +(?=- )", line)
+        content = re.sub(r"[ \t]+", " ", line.strip())
+        lines.append((indent[0] if indent else "") + content)
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
     return text + "\n"
 
 
@@ -168,23 +186,45 @@ def amendments(wikitext):
     # wikitext escapes '=' as {{=}} inside template args (e.g. URLs); unescape
     # first, otherwise the arg regex truncates the URL at the first "}}".
     head = head.replace("{{=}}", "=")
-    out, year = [], ""
+    out, journal, year = [], 'ס"ח', ""
+    page = r"(?:[0-9]+|[IVXLCDM]+)"
+    publication = re.compile(
+        rf'(?:(ס"ח|י"פ|ק"ת)\s+)?(?:(ת[א-ת"\']*)\s*,\s*)?({page}(?:\s*,\s*{page})*)'
+    )
     for m in re.finditer(r"\{\{ח:תיבה\|([^|}]*)\|?([^|}]*)\|?([^|}]*)\}\}", head):
-        ref = m.group(1).replace("ס״ח", "").replace('ס"ח', "").strip()
-        ref = ref.replace("״", '"').replace("׳", "'")
-        if "," in ref:
-            year, page = (s.strip() for s in ref.rsplit(",", 1))
-        else:
-            page = ref
+        ref = m.group(1).strip().replace("״", '"').replace("׳", "'")
+        citation = ref
+        match = publication.fullmatch(ref)
+        if match:
+            new_journal, new_year, pages = match.groups()
+            if new_journal and new_journal != journal:
+                journal, year = new_journal, ""
+            year = new_year or year
+            if year:
+                citation = f"{journal} {year}, {pages}"
         label = m.group(2).strip().replace("־", "-").replace("״", '"').replace("׳", "'")
         url = m.group(3).strip().replace("&amp;", "&")
-        out.append({"cite": f'ס"ח {year}, {page}' if year else page,
-                    "label": label or "?", "url": url})
+        url = re.sub(r"^http://fs\.knesset\.gov\.il/", "https://fs.knesset.gov.il/", url)
+        out.append({"cite": citation, "label": label or "?", "url": url})
     return out
 
 
 def amendment_key(a):
     return (a["cite"], a["label"])
+
+
+def render_revision(title, wikitext):
+    md = wiki_to_md(wikitext)
+    cites = amendments(wikitext)
+    if title == "חוק-יסוד: לימוד תורה":
+        # The original Wikisource citation gives the booklet number as the page.
+        # The gazette lists booklet 3543, page 752. Keep the wiki revision as source.
+        for entry in cites:
+            if entry["label"] == title and entry["cite"] == 'ס"ח תשפ"ו, 3543':
+                entry["cite"] = 'ס"ח תשפ"ו, 752'
+                entry["url"] = "https://fs.knesset.gov.il/25/law/25_lsr_14112739.pdf"
+                md = re.sub(r'^ס"ח תשפ"ו, 3543\b', entry["cite"], md, count=1, flags=re.M)
+    return md, cites
 
 
 def slug(title):
@@ -201,10 +241,8 @@ def git(repo, *args, env=None):
 
 def main():
     repo = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "basic-laws")
-    if os.path.exists(os.path.join(repo, ".git")):
-        sys.exit(f"{repo} already exists; delete it to rebuild")
-    os.makedirs(os.path.join(repo, "laws"), exist_ok=True)
-    git(repo, "init", "-q", "-b", "main")
+    if os.path.exists(repo) and (not os.path.isdir(repo) or os.listdir(repo)):
+        sys.exit(f"Choose a new or empty output directory: {repo}")
 
     events = []
     for title in list_basic_laws():
@@ -214,19 +252,20 @@ def main():
         for r in revs:
             if r["text"].lstrip().upper().startswith("#REDIRECT") or r["text"].startswith("#הפניה"):
                 continue
-            md = wiki_to_md(r["text"])
-            if md == last or len(md) < 80:
+            md, cites = render_revision(title, r["text"])
+            if (md, cites) == last or len(md) < 80:
                 continue
-            last = md
-            events.append((r["ts"], title, r, md))
+            last = (md, cites)
+            events.append((r["ts"], title, r, md, cites))
         print(f"  {len(revs)} wiki revisions -> {sum(1 for e in events if e[1]==title)} text changes")
 
     events.sort(key=lambda e: e[0])
+    os.makedirs(os.path.join(repo, "laws"), exist_ok=True)
+    git(repo, "init", "-q", "-b", "main")
     seen = {}          # title -> set of amendment keys already committed
     stats = {"amend": 0, "edit": 0, "init": 0}
-    for ts, title, r, md in events:
+    for ts, title, r, md, cites in events:
         path = os.path.join(repo, "laws", slug(title))
-        cites = amendments(r["text"])
         front = "---\n" + f"title: {json.dumps(title, ensure_ascii=False)}\n" + \
                 f"source: https://he.wikisource.org/w/index.php?oldid={r['id']}\n"
         if cites:
@@ -236,7 +275,7 @@ def main():
         front += "---\n"
         with open(path, "w", encoding="utf-8") as f:
             f.write(front + md)
-        git(repo, "add", "-A")
+        git(repo, "add", "--", path)
         comment = re.sub(r"\[\[[^\]|]*\|([^\]]*)\]\]", r"\1", r["comment"]).strip() or "(no edit summary)"
         prev = seen.get(title)
         new = [c for c in cites if prev is not None and amendment_key(c) not in prev]
@@ -263,9 +302,9 @@ def main():
 
     readme = """# חוקי היסוד – היסטוריית נוסח ב-git
 
-Each file in `laws/` is one Basic Law. Each commit is a change to its text,
-taken from the revision history of the Open Law Book on Hebrew Wikisource
-(ספר החוקים הפתוח), dated by the Wikisource edit time.
+Each file in `laws/` tracks a Basic Law. The reconstructed history records
+changes to its text and amendment citations from the Open Law Book on Hebrew
+Wikisource (ספר החוקים הפתוח), dated by the Wikisource edit time.
 
 **Not an official source.** The binding text is the one published in רשומות.
 Commit dates are wiki edit dates, not publication/effective dates; see the
@@ -277,7 +316,8 @@ Commit dates are wiki edit dates, not publication/effective dates; see the
 """
     open(os.path.join(repo, "README.md"), "w", encoding="utf-8").write(readme)
     git(repo, "add", "README.md")
-    git(repo, "commit", "-q", "-m", "Add README")
+    git(repo, "-c", "user.name=basic-laws-bot", "-c", "user.email=bot@invalid",
+        "commit", "-q", "-m", "Add README")
     print(f"\nDone: {len(events)} commits in {repo} {stats}")
 
 
