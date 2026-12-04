@@ -6,22 +6,32 @@ set TESSDATA_PREFIX if it is not in tesseract's default folder) and PyMuPDF.
 Usage (repo root):  python3 ocr_notes.py
 """
 import glob, os, re, subprocess, sys, tempfile
-from fetch_explanatory_notes import cached, get, OUT
+from pathlib import Path
+from fetch_explanatory_notes import (
+    OUT, atomic_output, cached_document, has_verified_scope, read_research_manifests,
+    research_entry_for_publication, missing_primary_documents, source_location,
+)
+from pdf_notes import bill_page_range, page_indices
 
-PLACEHOLDER = "*הטקסט לא חולץ"
-HEADING = re.compile(r"^\s*ד\s*ב\s*ר\s*י\s+ה\s*ס\s*ב\s*ר\s*$", re.M)
+PLACEHOLDER = "*הטקסט לא חולץ (סריקה"
+BILL_PDF = re.compile(
+    r"<(https://fs\.knesset\.gov\.il/+[0-9]+/law/[^>]+?\.pdf)>"
+    r"(?: \(עמודי PDF (\d+)–(\d+)\))?", re.I
+)
 
 
-def ocr_pdf(data):
+def ocr_pdf(data, page_range=None):
     import pymupdf
     pages = []
-    with tempfile.TemporaryDirectory() as d:
-        doc = pymupdf.open(stream=data, filetype="pdf")
-        for i, page in enumerate(doc):
+    with tempfile.TemporaryDirectory() as d, pymupdf.open(stream=data, filetype="pdf") as doc:
+        for i in page_indices(len(doc), page_range):
+            page = doc[i]
             png = os.path.join(d, f"p{i}.png")
             page.get_pixmap(dpi=300).save(png)
             r = subprocess.run(["tesseract", png, "-", "-l", "heb", "--psm", "3"],
                                capture_output=True, text=True)
+            if r.returncode:
+                raise RuntimeError(f"Tesseract failed on PDF page {i + 1}: {r.stderr.strip()}")
             pages.append(r.stdout)
     return pages
 
@@ -45,69 +55,143 @@ def _is_heading(line):
 
 
 # next bill on the same booklet page: "[493]" number, or a bill/law title line
-NEXT_BILL = re.compile(r"\[\s*\d{2,4}\s*\]|^\s*\*\s*הצעת|^\s*(הצעת\s+)?חוק[-\s]*(יסוד)?[^\n]{0,80}[,\-–]\s*ה?תש", re.M)
+NEXT_BILL = re.compile(
+    r"^[ \t]*(?:\[[ \t]*\d{2,4}[ \t]*\]"
+    r"|(?:\*[ \t]*)?(?:הצעת[ \t]+)?חוק[^\n]{0,80},[ \t]*ה?תש[א-ת״'\x22׳]{1,6}[ \t]*[־–-]+[ \t]*\d{4}[*. \t]*$)",
+    re.M,
+)
 
 
-def notes_from_ocr(pages):
-    """Collect the text after each 'דברי הסבר' heading, page by page,
-    stopping where the next bill in the booklet begins."""
+# A new page may continue the notes underneath a page number or a scan mark.
+CONTINUED_NOTES = re.compile(
+    r"^(?:מוצע\s+(?:כי|ל[א-ת]+)|(?:לפי|על פי)\s+(?:ההצעה|המוצע)|"
+    r"מטרת(?:ו\s+של)?\s+(?:החוק|התיקון|ההצעה|ההוראה)|המשך\s+דברי\s+הה?סבר)\b"
+)
+BILL_CLAUSE = re.compile(r"^\d+[.)]\s*(?:בסעיף|בחוק|בפקודת|במקום|אחרי|לפני)\b")
+SUBMISSION = re.compile(r"^\s*הוגשה?\s+ליושב[־ -]+ראש\s+הכנסת\b", re.M)
+
+
+class UncertainContinuation(ValueError):
+    """OCR could not establish where explanatory text ended."""
+
+    def __init__(self, page):
+        super().__init__(f"unrecognized continuation on PDF page {page}")
+        self.page = page
+
+
+def notes_from_ocr(pages, first_page=1):
+    """Read consecutive notes, reporting any ambiguous continuation for review."""
     parts = []
-    for text in pages:
-        lines = text.splitlines()
-        idx = next((i for i, l in enumerate(lines) if _is_heading(l)), None)
-        if idx is None:
-            continue
-        body = "\n".join(lines[idx + 1:])
-        nb = NEXT_BILL.search(body)
-        if nb:
-            body = body[:nb.start()]
-        # drop footer lines: price, page numbers, footnote refs, stray marks
-        lines = [l.strip() for l in body.splitlines()]
-        lines = [l for l in lines if not re.fullmatch(r"[\d\W_]{0,6}", l)
-                 and not l.startswith("המחיר")]
-        parts.append("\n".join(lines))
-    text = "\n\n".join(parts)
-    text = re.sub(r"\n{3,}", "\n\n", text).strip()
-    return text or None
+    previous_page_had_notes = False
+    for page, text in enumerate(pages, first_page):
+        lines = [line.strip() for line in text.splitlines()]
+        lines = [line for line in lines if not re.fullmatch(r"[\W_]*", line)
+                 and not line.startswith("המחיר")]
+        # A leading folio can precede a continuation. Preserve standalone
+        # numbers inside the prose (a line can consist solely of an amount).
+        if lines and re.fullmatch(r"[-–—]?\s*\d+[.]?\s*[-–—]?", lines[0]):
+            lines = lines[1:]
+        if lines and lines[-1].strip(" .-–—") == str(page):
+            lines.pop()
+        idx = next((i for i, line in enumerate(lines) if _is_heading(line)), None)
+        preamble = "\n".join(lines[:idx])
+        if previous_page_had_notes and idx is None:
+            if NEXT_BILL.match(preamble) or SUBMISSION.match(preamble):
+                break
+            if BILL_CLAUSE.match(preamble):
+                previous_page_had_notes = False
+                continue
+            if not CONTINUED_NOTES.match(preamble):
+                raise UncertainContinuation(page)
+            body = preamble
+        else:
+            if parts and NEXT_BILL.search(preamble):
+                break
+            if idx is None:
+                continue
+            body = "\n".join(lines[idx + 1:])
+        previous_page_had_notes = True
+        endings = [m.start() for pattern in (NEXT_BILL, SUBMISSION)
+                   if (m := pattern.search(body))]
+        if endings:
+            parts.append(body[:min(endings)].strip())
+            break
+        parts.append(body)
+    return "\n\n".join(part for part in parts if part).strip() or None
 
 
 def main():
-    stats = {"ocr_text": 0, "no_heading": 0}
+    stats = {"ocr_text": 0, "no_heading": 0, "needs_review": 0}
+    entries, _ = read_research_manifests()
     for nf in sorted(glob.glob(os.path.join(OUT, "*", "*.md"))):
         if nf.endswith("README.md"):
             continue
-        content = open(nf, encoding="utf-8").read()
+        note_path = Path(nf)
+        content = note_path.read_text(encoding="utf-8")
         if PLACEHOLDER not in content:
             continue
-        links = re.findall(r"<(https://fs\.knesset\.gov\.il[^>]+\.pdf)>", content, re.I)
-        text, src = None, None
-        for url in links:
-            if "_lst_" in url:
-                continue  # preliminary-reading files are tried only if nothing else works
-            data = cached(os.path.basename(url), lambda: get(url, binary=True))
+        header = content.partition("\n---\n")[0]
+        links = BILL_PDF.findall(header)
+        publication = re.search(r"^- פרסום: (.+?)(?: \(\[PDF\]\(([^)]+)\)\))?$", header, re.M)
+        entry = None
+        if publication:
+            cite, url = publication.groups()
+            entry = research_entry_for_publication(entries, url or "", cite, note_path.parent.name)
+            if entry:
+                if (missing_primary_documents(header, entry) or entry.get("mixed_bills")
+                        or entry.get("verified_transcript")):
+                    print(f"  {nf}: this source requires merge_agent_results.py", file=sys.stderr)
+                    stats["needs_review"] += 1
+                    continue
+                scoped = [url for url in entry["docs"] if has_verified_scope(url, entry["bill"])]
+                links = [link for link in links if link[0] in (scoped or entry["docs"])]
+                if scoped and not links:
+                    print(f"  {nf}: the verified source requires merge_agent_results.py", file=sys.stderr)
+                    stats["needs_review"] += 1
+                    continue
+
+        links.sort(key=lambda link: "_lst_" in link[0].lower())
+        text, src, pages_label = None, None, ""
+        needs_review = False
+        for url, first, last in links:
+            data = cached_document(url)
             if not data:
                 continue
-            text = notes_from_ocr(ocr_pdf(data))
+            page_range = (int(first), int(last)) if first else None
+            if entry:
+                page_range = entry.get("pages") or bill_page_range(url, entry["bill"]) or page_range
+            try:
+                text = notes_from_ocr(ocr_pdf(data, page_range=page_range),
+                                      first_page=page_range[0] if page_range else 1)
+            except UncertainContinuation as exc:
+                print(f"  {nf}: {url}: {exc}", file=sys.stderr)
+                needs_review = True
+                continue
             if text:
                 src = url
+                _, pages_label = source_location(url, page_range)
                 break
         name = os.path.relpath(nf, OUT)
         if not text:
-            stats["no_heading"] += 1
-            print("  no notes heading found:", name)
+            stats["needs_review" if needs_review else "no_heading"] += 1
+            if not needs_review:
+                print("  no notes heading found:", name)
             continue
         stats["ocr_text"] += 1
         print("  ok:", name)
+        stage = " (קריאה טרומית)" if "_lst_" in src.lower() else ""
         content = content.replace(
             content[content.index(PLACEHOLDER):],
-            f"*טקסט שחולץ ב-OCR (Tesseract, עברית) מהסריקה {os.path.basename(src)}; "
+            f"*טקסט שחולץ ב-OCR (Tesseract, עברית) מהסריקה {os.path.basename(src)}{stage}{pages_label}; "
             "ייתכנו שגיאות זיהוי.*\n\n" + text + "\n")
-        open(nf, "w", encoding="utf-8").write(content)
-        readme = os.path.join(os.path.dirname(nf), "README.md")
-        t = open(readme, encoding="utf-8").read()
+        with atomic_output(note_path, "w", encoding="utf-8") as output:
+            output.write(content)
+        readme = note_path.with_name("README.md")
+        t = readme.read_text(encoding="utf-8")
         t = t.replace(f"[קישורים בלבד]({os.path.basename(nf)})",
                       f"[קריאה (OCR)]({os.path.basename(nf)})")
-        open(readme, "w", encoding="utf-8").write(t)
+        with atomic_output(readme, "w", encoding="utf-8") as output:
+            output.write(t)
     print(stats)
 
 

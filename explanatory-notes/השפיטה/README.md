@@ -7,5 +7,5 @@
 | תיקון מס' 15 לחוק בתי המשפט | [ס"ח תשנ"ב, 71](https://fs.knesset.gov.il/12/law/12_lsr_211794.pdf) | [קריאה](סח_תשנב,_71_תיקון_מס'_15_לחוק_בתי_המשפט.md) |
 | תיקון מס' 2 | [ס"ח תשס"ב, 598](https://fs.knesset.gov.il/15/law/15_lsr_300551.pdf) | [קריאה](סח_תשסב,_598_תיקון_מס'_2.md) |
 | תיקון מס' 3 | [ס"ח תשפ"ג, 548](https://fs.knesset.gov.il/25/law/25_lsr_2997865.pdf) | [קריאה](סח_תשפג,_548_תיקון_מס'_3.md) |
-| התנועה למען איכות השלטון בישראל נ' הכנסת | [ס"ח תשפ"ג, בג"ץ 5658/23](https://supremedecisions.court.gov.il/Home/Download?path=HebrewVerdicts/23/580/056/V31&fileName=23056580_V31.pdf&type=4) | לא נמצאה הצעת חוק |
+| התנועה למען איכות השלטון בישראל נ' הכנסת | [בג"ץ 5658/23](https://supremedecisions.court.gov.il/Home/Download?path=HebrewVerdicts/23/580/056/V31&fileName=23056580_V31.pdf&type=4) | פסק דין |
 | תיקון מס' 4 | [ס"ח תשפ"ה, 434](https://fs.knesset.gov.il/25/law/25_lsr_6165425.pdf) | [קריאה](סח_תשפה,_434_תיקון_מס'_4.md) |

@@ -42,3 +42,23 @@ def test_wiki_to_md_strips_templates_and_links():
     md = wiki_to_md("== פרק ==\n[[קטגוריה:X]]\n{{ח:כותרת|ראש}}\ntext '''b'''")
     assert "[[" not in md and "{{" not in md
     assert "# פרק" in md and "# ראש" in md and "**b**" in md
+
+
+
+def test_nested_clause_templates_keep_their_explicit_indentation():
+    source = ("{{ח:תת|(א)}} הסעיף:\n"
+              "{{ח:תתת|(1)}} הוראת   משנה:\n"
+              "{{ח:תתתת|(א)}} פרט\n"
+              "{{ח:תתת|(2)}} המשך\n"
+              "{{ח:תת|(ב)}}  הסעיף הבא")
+    assert wiki_to_md(source).splitlines()[::2] == [
+        "- (א) הסעיף:", "  - (1) הוראת משנה:", "    - (א) פרט",
+        "  - (2) המשך", "- (ב) הסעיף הבא",
+    ]
+    assert wiki_to_md("{{ח:תתת}} טקסט") == "  - טקסט\n"
+
+
+def test_legacy_knesset_publication_links_use_https():
+    link = "http://fs.knesset.gov.il/19/law/19_lsr_301601.pdf"
+    [publication] = amendments("{{ח:תיבה|תשע״ד, 400|חוק-יסוד: משאל עם|" + link + "}}")
+    assert publication["url"] == "https://fs.knesset.gov.il/19/law/19_lsr_301601.pdf"
