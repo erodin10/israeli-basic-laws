@@ -33,7 +33,8 @@ def test_merge_handles_the_research_manifests(tmp_path, monkeypatch, mixed):
     law_dir = Path("explanatory-notes/law")
     law_dir.mkdir(parents=True)
     index = law_dir / "README.md"
-    index.write_text("| label | citation | missing |\n")
+    row = "| label | [citation](https://example.test/published.pdf) | missing |\n"
+    index.write_text(row * 2)
 
     extract = Mock(return_value=(True, None))
     monkeypatch.setattr(merge, "extract", extract)
@@ -49,7 +50,9 @@ def test_merge_handles_the_research_manifests(tmp_path, monkeypatch, mixed):
     else:
         assert f"<{plenary_url}>" in note
         assert "[הצגה בכנסת (קישורים)](citation_label.md)" in index.read_text()
+    index.write_text(index.read_text().splitlines(keepends=True)[0] + row)
     merge.main()
+    assert "missing" not in index.read_text()
     assert note_file.read_text() == note
     assert extract.call_count == 1
 

@@ -7,8 +7,11 @@ are reproduced as references from the separate research manifest.
 Usage (repo root, macOS):  python3 merge_agent_results.py
 """
 import glob, json, os, re, sys, tempfile
+from pathlib import Path
 import yaml
-from fetch_explanatory_notes import cached_document, doc_to_text, notes_section, slug, OUT
+from fetch_explanatory_notes import (
+    OUT, atomic_output, cached_document, doc_to_text, indexed_notes, notes_section, recovered_cell, slug,
+)
 from pdf_notes import notes_from_pdf
 
 
@@ -32,6 +35,14 @@ def extract(url, page_range=None, *, links_only=False):
     return True, None if links_only else notes_section(doc_to_text(data, ext))
 
 
+def link_note(table, label, cite, url, cell):
+    # One enactment can amend two versions of the same Basic Law, so its
+    # publication and label can legitimately occur in more than one row.
+    publication = f"[{cite}]({url})" if url else cite
+    prefix = f"| {label} | {publication} | "
+    return re.sub(rf"^{re.escape(prefix)}[^|\n]* \|$", lambda _: prefix + cell + " |", table, flags=re.M)
+
+
 def main():
     entries = []
     plenary = {}
@@ -51,7 +62,10 @@ def main():
         readme = os.path.join(OUT, law, "README.md")
         if not os.path.exists(readme):
             continue
-        table = open(readme, encoding="utf-8").read()
+        index = Path(readme)
+        original = index.read_text(encoding="utf-8")
+        table = original
+        existing_cells = indexed_notes(index)
         for a in fm.get("amendments") or []:
             url, label, cite = a.get("pdf") or "", a["label"], a["cite"]
             stem = os.path.splitext(os.path.basename(url))[0]
@@ -61,7 +75,10 @@ def main():
                 continue
             e = match[0]
             note_file = os.path.join(OUT, law, slug(f"{cite} {label}") + ".md")
-            if os.path.exists(note_file):
+            file_path = Path(note_file)
+            if file_path.is_file():
+                cell = existing_cells.get(file_path.name) or recovered_cell(file_path)
+                table = link_note(table, label, cite, url, cell)
                 continue
             text, src, ok_links = None, None, []
             page_range = e.get("pages")
@@ -97,7 +114,7 @@ def main():
                 body = "*הטקסט לא חולץ (סריקה ללא שכבת טקסט או מבנה עמוד לא מזוהה). ראו הקישורים לעיל.*"
                 link_label = "קישורים בלבד"
             stats["text" if text else "links_only"] += 1
-            with open(note_file, "w", encoding="utf-8") as f:
+            with atomic_output(file_path, "w", encoding="utf-8") as f:
                 f.write(f"# דברי הסבר – {label}\n\n- חוק: {fm['title']}\n"
                         f"- פרסום: {cite}" + (f" ([PDF]({url}))" if url else "") + "\n"
                         f"- הצעת החוק: {e['issue']} (Knesset BillID {e['bill']})\n"
@@ -108,9 +125,11 @@ def main():
                           "> ייתכנו שגיאות עימוד. הנוסח המחייב הוא זה שבפרסום הרשמי.\n\n---\n\n"
                         + body + "\n")
             cell = f"[{link_label}]({os.path.basename(note_file)})"
-            table = re.sub(rf"(\| {re.escape(label)} \| [^\n]*?{re.escape(cite)}[^\n]*?\| )[^|\n]+( \|)",
-                           lambda m: m.group(1) + cell + m.group(2), table, count=1)
-        open(readme, "w", encoding="utf-8").write(table)
+            existing_cells[file_path.name] = cell
+            table = link_note(table, label, cite, url, cell)
+        if table != original:
+            with atomic_output(index, "w", encoding="utf-8") as f:
+                f.write(table)
     print(stats)
 
 
