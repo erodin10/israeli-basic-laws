@@ -43,7 +43,7 @@ def test_merge_retries_failed_primary_even_if_supplement_is_available(record, mo
     available = {PRIMARY: (False, None), SUPPLEMENT: (True, None)}
     calls = []
 
-    def extract(url, pages=None, *, links_only=False):
+    def extract(url, pages=None, *, links_only=False, bill_id=None):
         calls.append((url, pages, links_only))
         return available[url]
 
@@ -116,3 +116,31 @@ def test_verified_transcription_requires_matching_official_bytes_and_repairs_par
         index.write_text(index.read_text().replace(cell, partial))
         merge.main()
         assert cell in index.read_text()
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_merge_limits_extraction_to_reviewed_word_source(record, monkeypatch, matches):
+    note, index = record
+    manifest = Path("agent-results/bills.json")
+    [entry] = json.loads(manifest.read_text())
+    word = PRIMARY.replace(".pdf", ".doc")
+    entry["docs"] = [PRIMARY, word]
+    manifest.write_text(json.dumps([entry]))
+    monkeypatch.setattr(merge, "has_verified_scope", lambda url, bill: (url, bill) == (word, 147450))
+    monkeypatch.setattr(merge, "cached_document", lambda url: b"%PDF-1.4\n" + b"x" * 1000)
+    monkeypatch.setattr(merge, "notes_from_pdf", lambda *args, **kwargs: pytest.fail("unrestricted PDF"))
+    monkeypatch.setattr(merge, "doc_to_text", lambda data, ext: "unfiltered text")
+
+    def select(text, url, bill):
+        assert (text, url, bill) == ("unfiltered text", word, 147450)
+        if not matches:
+            raise ValueError("unverified scope")
+        return "scoped text"
+
+    monkeypatch.setattr(merge, "notes_from_word", select)
+    merge.main()
+    if matches:
+        assert note.read_text().endswith("scoped text\n")
+        assert all(f"  - <{url}>" in note.read_text() for url in entry["docs"])
+    else:
+        assert not note.exists() and "| pending |" in index.read_text()

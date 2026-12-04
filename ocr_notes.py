@@ -8,7 +8,7 @@ Usage (repo root):  python3 ocr_notes.py
 import glob, os, re, subprocess, sys, tempfile
 from pathlib import Path
 from fetch_explanatory_notes import (
-    OUT, atomic_output, cached_document, read_research_manifests,
+    OUT, atomic_output, cached_document, has_verified_scope, read_research_manifests,
     research_entry_for_publication, missing_primary_documents, source_location,
 )
 from pdf_notes import bill_page_range, page_indices
@@ -143,7 +143,12 @@ def main():
                     print(f"  {nf}: this source requires merge_agent_results.py", file=sys.stderr)
                     stats["needs_review"] += 1
                     continue
-                links = [link for link in links if link[0] in entry["docs"]]
+                scoped = [url for url in entry["docs"] if has_verified_scope(url, entry["bill"])]
+                links = [link for link in links if link[0] in (scoped or entry["docs"])]
+                if scoped and not links:
+                    print(f"  {nf}: the verified source requires merge_agent_results.py", file=sys.stderr)
+                    stats["needs_review"] += 1
+                    continue
 
         links.sort(key=lambda link: "_lst_" in link[0].lower())
         text, src, pages_label = None, None, ""

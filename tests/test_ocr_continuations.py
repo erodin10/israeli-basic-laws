@@ -82,3 +82,22 @@ def test_researched_note_uses_only_its_primary_and_verified_pages(tmp_path, monk
     else:
         assert not calls
         assert ocr.PLACEHOLDER in note.read_text()
+
+
+def test_unbounded_scan_cannot_replace_a_verified_word_source(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    word = "https://fs.knesset.gov.il/14/law/example.doc"
+    scan = "https://fs.knesset.gov.il/14/law/example.pdf"
+    published = "https://fs.knesset.gov.il/14/law/14_lsr_123.pdf"
+    entry = {"pub": "14_lsr_123", "bill": 123, "docs": [word, scan]}
+    directory = tmp_path / "explanatory-notes" / "law"
+    directory.mkdir(parents=True)
+    note = directory / "note.md"
+    note.write_text(f"- פרסום: cite ([PDF]({published}))\n  - <{word}>\n  - <{scan}>\n"
+                    f"\n---\n\n{ocr.PLACEHOLDER}*\n")
+    original = note.read_bytes()
+    monkeypatch.setattr(ocr, "read_research_manifests", lambda: ([entry], {}))
+    monkeypatch.setattr(ocr, "has_verified_scope", lambda url, bill: url == word)
+    monkeypatch.setattr(ocr, "cached_document", lambda url: pytest.fail(f"Unbounded substitute: {url}"))
+    ocr.main()
+    assert note.read_bytes() == original

@@ -12,9 +12,12 @@ Usage (from the repo root):  python3 fetch_explanatory_notes.py
 import glob, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 from contextlib import contextmanager
 from pathlib import Path
+from xml.etree import ElementTree
+from zipfile import BadZipFile, ZipFile
 
 import yaml
 from pdf_notes import bill_page_range, notes_from_pdf
+from word_notes import has_word_scope, notes_from_word, notes_section
 
 ODATA = "https://knesset.gov.il/Odata/ParliamentInfo.svc"
 UA = "basic-laws-git-prototype/0.1 (research script)"
@@ -85,18 +88,55 @@ def cached_document(url):
     return cached(filename, lambda: get(url, binary=True))
 
 
+def docx_text(path):
+    """Read the Writer export, including paragraphs inside anchored text boxes."""
+    word = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    mc = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+    with ZipFile(path) as archive:
+        body = ElementTree.fromstring(archive.read("word/document.xml")).find(word + "body")
+    if body is None:
+        raise ValueError("Word document has no body")
+
+    fragments = []
+    def render(node):
+        if node.tag == mc + "AlternateContent":
+            # DrawingML and its VML fallback describe the same text box.
+            branch = node.find(mc + "Choice")
+            if branch is None:
+                branch = node.find(mc + "Fallback")
+            if branch is not None:
+                render(branch)
+        elif node.tag == word + "t":
+            fragments.append(node.text or "")
+        elif node.tag in (word + "br", word + "cr"):
+            fragments.append("\n")
+        elif node.tag == word + "tab":
+            fragments.append("\t")
+        else:
+            for child in node:
+                render(child)
+            if node.tag == word + "p":
+                fragments.append("\n")
+
+    render(body)
+    return "".join(fragments)
+
+
 def doc_to_text(data, ext):
     with tempfile.TemporaryDirectory() as work:
         directory = Path(work)
         src = directory / ("bill." + ext)
-        dst = directory / "bill.txt"
         src.write_bytes(data)
         if converter := shutil.which("textutil"):
+            dst = directory / "bill.txt"
             command = [converter, "-convert", "txt", "-output", dst, src]
         elif converter := shutil.which("libreoffice") or shutil.which("soffice"):
             profile = (directory / "profile").as_uri()
+            converted = directory / "converted"
+            converted.mkdir()
+            dst = converted / "bill.docx"
             command = [converter, f"-env:UserInstallation={profile}", "--headless",
-                       "--convert-to", "txt:Text (encoded):UTF8", "--outdir", directory, src]
+                       "--convert-to", "docx", "--outdir", converted, src]
         else:
             print("Cannot read Word/RTF: install LibreOffice Writer (libreoffice or soffice on PATH) "
                   "or use macOS textutil.", file=sys.stderr)
@@ -109,20 +149,17 @@ def doc_to_text(data, ext):
         if result.returncode or not dst.is_file():
             print(f"{converter} could not convert the .{ext} document.", file=sys.stderr)
             return None
+        if dst.suffix == ".docx":
+            try:
+                return docx_text(dst)
+            except (BadZipFile, ElementTree.ParseError, KeyError, ValueError) as exc:
+                print(f"Cannot read converted Word document: {exc}", file=sys.stderr)
+                return None
         return dst.read_text(encoding="utf-8-sig", errors="replace")
 
 
-def notes_section(text):
-    if not text:
-        return None
-    # A reference to explanatory notes within a bill is not a section heading.
-    m = re.search(r"^[^\S\n]*דברי\s*[-־–]?\s*הסבר[^\S\n]*(?:$|:[^\S\n]*)", text, re.M)
-    if not m:
-        return None
-    body = text[m.end():]
-    body = re.sub(r"[ \t ]+", " ", body)
-    body = "\n".join(l.strip() for l in body.splitlines())
-    return re.sub(r"\n{3,}", "\n\n", body).strip()
+def has_verified_scope(url, bill_id):
+    return bool(bill_page_range(url, bill_id) or has_word_scope(url, bill_id))
 
 
 def bill_for_pdf(url):
@@ -266,9 +303,9 @@ def main():
                 stats["no_bill"] += 1; status = "לא נמצאה הצעת חוק"
             else:
                 bill, docs = first_reading(bill_id)
-                # An unbounded Word copy of a multi-bill booklet can include its
-                # neighbors' notes. Use the verified PDF pages when available.
-                scoped_docs = [doc for doc in docs if bill_page_range(doc["FilePath"], bill_id)]
+                # A parallel copy of a multi-bill booklet can include other
+                # proposals. Prefer the documents with verified bill boundaries.
+                scoped_docs = [doc for doc in docs if has_verified_scope(doc["FilePath"], bill_id)]
                 docs = scoped_docs or docs
                 text = None
                 unreadable = False
@@ -295,7 +332,11 @@ def main():
                         if document is None:
                             unreadable = True
                             continue
-                        text = notes_section(document)
+                        try:
+                            text = notes_from_word(document, src, bill_id)
+                        except ValueError as exc:
+                            print(f"Could not identify the bill's Word text in {src}: {exc}", file=sys.stderr)
+                            unreadable = True
                     if text:
                         break
                 if not docs:

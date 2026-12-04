@@ -24,6 +24,7 @@ Python 3.10+. All scripts run from the repo root.
 - Word/RTF extraction uses macOS `textutil` or LibreOffice Writer. On Linux,
   install the distribution’s LibreOffice Writer package (e.g. `libreoffice-writer`
   on Debian/Ubuntu) and ensure `libreoffice` or `soffice` is on PATH.
-  If conversion is unavailable, the fetcher tries the remaining documents for the bill.
+  On Linux the scripts read the text boxes from Writer’s DOCX export.
+  If conversion is unavailable, the fetcher tries other eligible documents for the bill.
 - Network sources: he.wikisource.org (API), knesset.gov.il (OData +
   fs.knesset.gov.il files), supremedecisions.court.gov.il.

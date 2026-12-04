@@ -119,17 +119,46 @@ def test_rebuild_restores_lost_links_only_index_cell(tmp_path, monkeypatch):
     assert f"[קישורים בלבד]({note.name})" in (directory / "README.md").read_text()
 
 
-def test_libreoffice_conversion_reads_utf8_output(monkeypatch):
+@pytest.mark.parametrize("extension", ["doc", "docx", "rtf"])
+def test_libreoffice_extracts_anchored_text_boxes_once(tmp_path, monkeypatch, extension):
+    from zipfile import ZipFile
+
+    source = f"https://example.org/proposal.{extension}"
+    # LibreOffice's Word export represents the same anchored frame in both
+    # DrawingML and VML. Its plain-text export omits both representations.
+    frame = """<w:txbxContent>
+        <w:p><w:r><w:t>דברי </w:t></w:r><w:r><w:t>הסבר</w:t></w:r></w:p>
+        <w:p><w:r><w:t>ראשון</w:t><w:br/><w:t>שני</w:t></w:r></w:p>
+    </w:txbxContent>"""
+    document = f"""<w:document
+        xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+        <w:body><w:p><w:r><w:t>הצעת חוק</w:t></w:r></w:p>
+        <w:p><w:r><mc:AlternateContent>
+        <mc:Choice><w:drawing>{frame}</w:drawing></mc:Choice>
+        <mc:Fallback><w:pict>{frame}</w:pict></mc:Fallback>
+        </mc:AlternateContent></w:r></w:p>
+        <w:p><w:r><w:t>סיום</w:t></w:r></w:p></w:body></w:document>"""
+
     def simulate(command, **kwargs):
         assert command[0] == "/bin/soffice"
-        assert command[-1].name == "bill.rtf"
-        assert "txt:Text (encoded):UTF8" in command
-        command[-1].with_suffix(".txt").write_text("דברי הסבר\nטקסט לדוגמה", encoding="utf-8-sig")
+        assert command[-1].name == "bill." + extension
+        assert command[command.index("--convert-to") + 1] == "docx"
+        out = command[command.index("--outdir") + 1] / "bill.docx"
+        assert out != command[-1]
+        with ZipFile(out, "w") as archive:
+            archive.writestr("word/document.xml", document)
         return fetch.subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(fetch.shutil, "which", lambda name: "/bin/soffice" if name == "soffice" else None)
     monkeypatch.setattr(fetch.subprocess, "run", simulate)
-    assert fetch.notes_section(fetch.doc_to_text(b"RTF document", "rtf")) == "טקסט לדוגמה"
+    monkeypatch.setattr(fetch, "bill_for_pdf", lambda url: 1)
+    monkeypatch.setattr(fetch, "first_reading", lambda bill: ({}, [{"FilePath": source}]))
+    monkeypatch.setattr(fetch, "cached_document", lambda url: b"source document")
+
+    directory = run_law(monkeypatch, tmp_path, [{"label": "תיקון", "cite": "1", "pdf": PUBLISHED}])
+    body = (directory / "1_תיקון.md").read_text().split("\n---\n")[1]
+    assert body.split() == ["ראשון", "שני", "סיום"]
 
 
 def test_html_or_incomplete_pdf_is_retried_even_if_cached(tmp_path, monkeypatch):
@@ -213,3 +242,29 @@ def test_fetch_prefers_word_when_no_pdf_has_a_verified_scope(tmp_path, monkeypat
     directory = run_law(monkeypatch, tmp_path, [{"label": "תיקון", "cite": "1", "pdf": PUBLISHED}])
     note = (directory / "1_תיקון.md").read_text()
     assert f"[bill.doc]({word})" in note and note.endswith("הטקסט\n")
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_fetch_uses_verified_word_boundaries_across_converters(tmp_path, monkeypatch, matches):
+    source = "https://example.org/booklet.doc"
+    alternatives = ["https://example.org/other.doc", "https://example.org/other.pdf"]
+    docs = [{"FilePath": url} for url in alternatives + [source]]
+    monkeypatch.setattr(fetch, "bill_for_pdf", lambda url: 123)
+    monkeypatch.setattr(fetch, "first_reading", lambda bill: ({}, docs))
+    monkeypatch.setattr(fetch, "has_word_scope", lambda url, bill: (url, bill) == (source, 123))
+    monkeypatch.setattr(fetch, "cached_document", lambda url: b"doc" if url == source else pytest.fail(url))
+    monkeypatch.setattr(fetch, "doc_to_text", lambda data, ext: "converted on any platform")
+
+    def select(text, url, bill):
+        assert (text, url, bill) == ("converted on any platform", source, 123)
+        if not matches:
+            raise ValueError("missing section boundary")
+        return "only the selected bill"
+
+    monkeypatch.setattr(fetch, "notes_from_word", select)
+    directory = run_law(monkeypatch, tmp_path, [{"label": "תיקון", "cite": "1", "pdf": PUBLISHED}])
+    note = directory / "1_תיקון.md"
+    if matches:
+        assert note.read_text().endswith("only the selected bill\n")
+    else:
+        assert not note.exists() and "לא ניתן היה לקרוא" in (directory / "README.md").read_text()

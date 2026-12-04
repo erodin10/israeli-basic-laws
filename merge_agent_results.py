@@ -10,18 +10,19 @@ import glob, hashlib, os, re, sys, tempfile
 from pathlib import Path
 import yaml
 from fetch_explanatory_notes import (
-    OUT, atomic_output, cached_document, doc_to_text, indexed_notes, notes_section,
+    OUT, atomic_output, cached_document, doc_to_text, has_verified_scope, indexed_notes,
     missing_primary_documents, read_existing_note, read_research_manifests, recovered_cell,
     research_entry_for_publication, slug, source_location,
 )
 from pdf_notes import bill_page_range, notes_from_pdf
+from word_notes import notes_from_word
 
 
 SCAN_PLACEHOLDER = "*הטקסט לא חולץ (סריקה ללא שכבת טקסט או מבנה עמוד לא מזוהה). ראו הקישורים לעיל.*"
 MIXED_PLACEHOLDER = "*הטקסט לא חולץ אוטומטית: דברי הסבר לכמה הצעות מופיעים באותו עמוד. ראו הקישורים לעיל.*"
 
 
-def extract(url, page_range=None, *, links_only=False):
+def extract(url, page_range=None, *, links_only=False, bill_id=None):
     data = cached_document(url)
     if not data or len(data) < 500:
         return False, None
@@ -41,7 +42,13 @@ def extract(url, page_range=None, *, links_only=False):
     if links_only:
         return True, None
     document = doc_to_text(data, ext)
-    return document is not None, notes_section(document)
+    if document is None:
+        return False, None
+    try:
+        return True, notes_from_word(document, url, bill_id)
+    except ValueError as exc:
+        print(f"Could not identify the bill's Word text in {url}: {exc}", file=sys.stderr)
+        return False, None
 
 
 def link_note(table, label, cite, url, cell):
@@ -110,9 +117,11 @@ def main():
                 continue
             text, src, source_pages, ok_links = None, None, "", []
             missing_primary = False
+            scoped_docs = {d for d in e["docs"] if has_verified_scope(d, e["bill"])}
             for d in e["docs"]:
                 page_range = e.get("pages") or bill_page_range(d, e["bill"])
-                ok, t = extract(d, page_range, links_only=e.get("mixed_bills", False))
+                links_only = e.get("mixed_bills", False) or bool(scoped_docs and d not in scoped_docs)
+                ok, t = extract(d, page_range, links_only=links_only, bill_id=e["bill"])
                 if not ok:
                     missing_primary = True
                     stats["bad_link"] += 1; print("  bad link:", d); continue

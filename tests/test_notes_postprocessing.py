@@ -41,7 +41,7 @@ def test_merge_handles_the_research_manifests(tmp_path, monkeypatch, mixed):
     merge.main()
     note_file = law_dir / "citation_label.md"
     note = note_file.read_text()
-    extract.assert_called_once_with(BILL_PDF, [40, 42], links_only=mixed)
+    extract.assert_called_once_with(BILL_PDF, [40, 42], links_only=mixed, bill_id=123)
     assert "עמודי PDF 40–42" in note
     if mixed:
         assert "דברי הסבר לכמה הצעות" in note
