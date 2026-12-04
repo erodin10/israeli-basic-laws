@@ -13,6 +13,7 @@ import json, os, re, subprocess, sys, tempfile, time, urllib.parse, urllib.reque
 API = "https://he.wikisource.org/w/api.php"
 UA = "basic-laws-git-prototype/0.1 (research script)"
 CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".cache")
+JUDICIARY_AMENDMENT_4 = "https://fs.knesset.gov.il/25/law/25_lsr_6165425.pdf"
 
 
 def api(**params):
@@ -114,7 +115,16 @@ def render_template(name, args):
     m = re.match(r"ח:(ת+)$", name)
     if m:  # ח:תת, ח:תתת ... sub-clauses
         depth = len(m.group(1)) - 2
-        return "\n" + "  " * depth + "- " + (pos[0] + " " if pos else "")
+        # The template can combine the first entry at several levels, e.g.
+        # {{ח:תת|(ב)|(1)|(א)}}. Only the deepest label owns the following text.
+        labels = pos[:1] or [""]
+        if re.fullmatch(r"\([0-9א-ת]+\)", labels[0]):
+            for label in pos[1:]:
+                if not re.fullmatch(r"\([0-9א-ת]+\)", label):
+                    break
+                labels.append(label)
+        return "".join("\n" + "  " * (depth + i) + "- " + label
+                       for i, label in enumerate(labels)) + " "
     if name == "ח:חתימות":
         return "\n---\n" + (pos[0] if pos else "") + "\n"
     if name in ("ח:פנימי", "ח:חיצוני", "ח:הערה"):
@@ -214,9 +224,43 @@ def amendment_key(a):
     return (a["cite"], a["label"])
 
 
-def render_revision(title, wikitext):
+def judiciary_amendment_4_overlay(md):
+    """Restore material absent from Wikisource revision 3019763."""
+    previous = "- (ג) הועדה רשאית לפעול אף אם פחת מספר חבריה, כל עוד לא פחת משבעה."
+    start = "(החל מיום תחילת כהונתה של הכנסת העשרים ושש):"
+    current = f"- (ג) {start} " + previous.removeprefix("- (ג) ")[:-1]
+    current += ", והמניין החוקי בישיבותיה הוא חמישה חברים."
+    transition = (
+        f"> **[תיקון מס' 4, סעיף 3 — תחילה ותחולה]({JUDICIARY_AMENDMENT_4}#page=4):** "
+        "תחילתו של חוק-יסוד זה ביום תחילת כהונתה של הכנסת העשרים ושש; מהמועד "
+        "האמור ועד להקמת ועדה לבחירת שופטים לפי הוראות חוק-יסוד זה, תמשיך לכהן "
+        "הוועדה לבחירת שופטים שהוקמה לפני תחילתו של חוק-יסוד זה, ויחולו עליה הוראות "
+        "חוק היסוד כנוסחו ערב תחילתו של חוק-יסוד זה, ובלבד שהוועדה לא תבחר שופטים, "
+        "והחלטות אחרות שלה בתקופה כאמור יתקבלו על דעת כל החברים המכהנים בוועדה."
+    )
+    replacements = {
+        f"- {start}\n\n  - (1) הוועדה תהיה של תשעה חברים": (
+            f"- (ב) {start}\n\n  - (1) הוועדה תהיה של תשעה חברים"
+        ),
+        previous: (
+            previous + f"\n\n{current}\n\n"
+            f"> מקור לתוספת בדבר המניין החוקי: [תיקון מס' 4, סעיף 1(2)]"
+            f"({JUDICIARY_AMENDMENT_4}#page=2)."
+        ),
+        "### סעיף 5 – אזרחות": transition + "\n\n### סעיף 5 – אזרחות",
+    }
+    for old, new in replacements.items():
+        if md.count(old) != 1:
+            raise ValueError("Unexpected text in the pinned Judiciary revision")
+        md = md.replace(old, new, 1)
+    return md
+
+
+def render_revision(title, wikitext, *, revision_id=None):
     md = wiki_to_md(wikitext)
     cites = amendments(wikitext)
+    if title == "חוק-יסוד: השפיטה" and revision_id == 3019763:
+        md = judiciary_amendment_4_overlay(md)
     if title == "חוק-יסוד: לימוד תורה":
         # The original Wikisource citation gives the booklet number as the page.
         # The gazette lists booklet 3543, page 752. Keep the wiki revision as source.
@@ -253,7 +297,7 @@ def main():
         for r in revs:
             if r["text"].lstrip().upper().startswith("#REDIRECT") or r["text"].startswith("#הפניה"):
                 continue
-            md, cites = render_revision(title, r["text"])
+            md, cites = render_revision(title, r["text"], revision_id=r["id"])
             if (md, cites) == last or len(md) < 80:
                 continue
             last = (md, cites)

@@ -7,6 +7,9 @@ Wikisource (ספר החוקים הפתוח), dated by the Wikisource edit time.
 **Not an official source.** The binding text is the one published in רשומות.
 Commit dates are wiki edit dates, not publication/effective dates; see the
 `amendments` list in each file's front-matter for the ס"ח citations.
+The pinned Judiciary revision 3019763 includes an explicitly cited Gazette
+correction for amendment 4. The archive retains the pre-amendment wording,
+and shows the amendment's commencement and transition provisions separately.
 
     git log --follow -p laws/הכנסת.md                # every change to one law
     git blame laws/הממשלה.md                         # who/when for each line

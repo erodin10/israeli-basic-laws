@@ -123,3 +123,49 @@ def test_output_filled_during_fetch_is_preserved(tmp_path, monkeypatch, existing
 
     assert (out / "README.md").read_text() == "concurrent file"
     assert list(out.iterdir()) == [out / "README.md"]
+
+
+def test_compound_clause_labels_nest_text_at_the_deepest_level():
+    source = """{{ח:תת|(ב)|(1)|(א)}} ראשון
+{{ח:תתתת|(ב)|(1)}} שני
+{{ח:תתתתת|(2)}} שלישי
+{{ח:תתת|(2)}} רביעי
+{{ח:תת|(ג1)|(1)}} חמישי
+{{ח:תתת|(2)}} שישי"""
+    assert [line for line in build.wiki_to_md(source).splitlines() if line] == [
+        "- (ב)", "  - (1)", "    - (א) ראשון", "    - (ב)",
+        "      - (1) שני", "      - (2) שלישי", "  - (2) רביעי",
+        "- (ג1)", "  - (1) חמישי", "  - (2) שישי",
+    ]
+
+
+def test_compound_clauses_do_not_treat_named_or_other_arguments_as_labels():
+    source = "{{ח:תת|(ד)|id=anchor|(1)|non-label|(2)}} נוסח"
+    assert build.wiki_to_md(source) == "- (ד)\n  - (1) נוסח\n"
+
+
+def test_judiciary_gazette_overlay_is_revision_scoped():
+    title = "חוק-יסוד: השפיטה"
+    raw = """{{ח:סעיף|4|מינוי שופטים}}
+{{ח:תת}} {{ח:הערה|(החל מיום תחילת כהונתה של הכנסת העשרים ושש):}}
+{{ח:תתת|(1)}} הוועדה תהיה של תשעה חברים
+{{ח:תת|(ג)}} הועדה רשאית לפעול אף אם פחת מספר חבריה, כל עוד לא פחת משבעה.
+{{ח:סעיף|5|אזרחות}}"""
+    old, original_citations = build.render_revision(title, raw, revision_id=3019762)
+    new, citations = build.render_revision(title, raw, revision_id=3019763)
+    assert citations == original_citations
+    assert "כל עוד לא פחת משבעה.\n" in old and "כל עוד לא פחת משבעה.\n" in new
+    assert "והמניין החוקי בישיבותיה הוא חמישה חברים" not in old
+    assert "(ג) (החל מיום תחילת כהונתה של הכנסת העשרים ושש):" in new
+    assert "לא פחת משבעה, והמניין החוקי בישיבותיה הוא חמישה חברים." in new
+    assert "(ב) (החל מיום תחילת כהונתה של הכנסת העשרים ושש):" in new
+    assert "ובלבד שהוועדה לא תבחר שופטים" in new
+    assert "על דעת כל החברים המכהנים בוועדה" in new
+    assert build.JUDICIARY_AMENDMENT_4 + "#page=2" in new
+    assert build.JUDICIARY_AMENDMENT_4 + "#page=4" in new
+    assert build.render_revision("חוק-יסוד: הכנסת", raw, revision_id=3019763)[0] == old
+
+
+def test_judiciary_overlay_rejects_unexpected_pinned_text():
+    with pytest.raises(ValueError, match="Unexpected text"):
+        build.render_revision("חוק-יסוד: השפיטה", "unexpected revision", revision_id=3019763)
