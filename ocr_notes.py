@@ -6,7 +6,6 @@ set TESSDATA_PREFIX if it is not in tesseract's default folder) and PyMuPDF.
 Usage (repo root):  python3 ocr_notes.py
 """
 import glob, os, re, subprocess, sys, tempfile
-import pymupdf
 from fetch_explanatory_notes import cached, get, OUT
 
 PLACEHOLDER = "*הטקסט לא חולץ"
@@ -14,6 +13,7 @@ HEADING = re.compile(r"^\s*ד\s*ב\s*ר\s*י\s+ה\s*ס\s*ב\s*ר\s*$", re.M)
 
 
 def ocr_pdf(data):
+    import pymupdf
     pages = []
     with tempfile.TemporaryDirectory() as d:
         doc = pymupdf.open(stream=data, filetype="pdf")

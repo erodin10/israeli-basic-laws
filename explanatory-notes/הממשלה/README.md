@@ -38,5 +38,5 @@
 | תיקון מס' 10 | [ס"ח תשפ"א, 382](https://fs.knesset.gov.il/24/law/24_lsr_605364.pdf) | [קריאה](סח_תשפא,_382_תיקון_מס'_10.md) |
 | תיקון מס' 11 | [ס"ח תשפ"ג, 4](https://fs.knesset.gov.il/25/law/25_lsr_1443312.pdf) | [קריאה](סח_תשפג,_4_תיקון_מס'_11.md) |
 | תיקון מס' 12 | [ס"ח תשפ"ג, 72](https://fs.knesset.gov.il/25/law/25_lsr_2117656.pdf) | [קריאה](סח_תשפג,_72_תיקון_מס'_12.md) |
-| התנועה למען איכות השלטון בישראל נ. הכנסת | [ס"ח תשפ"ג, בג"ץ 2412/23](https://supremedecisions.court.gov.il/Home/Download?path{{=) | לא נמצאה הצעת חוק |
+| התנועה למען איכות השלטון בישראל נ. הכנסת | [ס"ח תשפ"ג, בג"ץ 2412/23](https://supremedecisions.court.gov.il/Home/Download?path=HebrewVerdicts/23/120/024/M24&fileName=23024120_M24.pdf&type=4) | לא נמצאה הצעת חוק |
 | תיקון מס' 13 | [ס"ח תשפ"ה, 634](https://fs.knesset.gov.il/25/law/25_lsr_6802943.pdf) | [קריאה](סח_תשפה,_634_תיקון_מס'_13.md) |

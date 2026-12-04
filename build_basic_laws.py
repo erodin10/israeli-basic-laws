@@ -165,6 +165,9 @@ def amendments(wikitext):
     Returns a list of dicts: cite (ס"ח <year>, <page>), label, url.
     """
     head = wikitext.split("{{ח:סוגר}}")[0]
+    # wikitext escapes '=' as {{=}} inside template args (e.g. URLs); unescape
+    # first, otherwise the arg regex truncates the URL at the first "}}".
+    head = head.replace("{{=}}", "=")
     out, year = [], ""
     for m in re.finditer(r"\{\{ח:תיבה\|([^|}]*)\|?([^|}]*)\|?([^|}]*)\}\}", head):
         ref = m.group(1).replace("ס״ח", "").replace('ס"ח', "").strip()
@@ -174,8 +177,9 @@ def amendments(wikitext):
         else:
             page = ref
         label = m.group(2).strip().replace("־", "-").replace("״", '"').replace("׳", "'")
+        url = m.group(3).strip().replace("&amp;", "&")
         out.append({"cite": f'ס"ח {year}, {page}' if year else page,
-                    "label": label or "?", "url": m.group(3).strip()})
+                    "label": label or "?", "url": url})
     return out
 
 
