@@ -20,7 +20,8 @@ Reconstruct the Wikisource history in a new or empty directory with
 
 From this checkout, the following commands refresh the explanatory-note indexes,
 fill gaps from the research manifests, and validate local citations and links.
-The scripts preserve existing note files and their index labels.
+When reusing a note, the scripts check that its publication matches the amendment.
+Rerunning the merge retries missing primary documents.
 
     python3 fetch_explanatory_notes.py
     python3 merge_agent_results.py
@@ -44,4 +45,8 @@ and checked by `merge_agent_results.py`. Text is extracted automatically from
 the official Word/PDF files, so layout errors are possible. Older bills (before
 about 2007) are scans: their notes were OCR'd with Tesseract's Hebrew model
 (`ocr_notes.py`) and are marked as OCR text; expect occasional misread letters.
+Notes from multi-bill booklets cite the selected PDF pages when a page range is available.
+If OCR cannot identify a continuation, it reports the page for review and leaves
+the source links in place. The 1973 Government amendment uses a reviewed transcription
+that the merge script can restore from the matching preliminary bill.
 Bills where no notes section could be located are links only.

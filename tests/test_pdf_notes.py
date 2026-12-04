@@ -3,7 +3,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from pdf_notes import _page_notes, _word, notes_from_pdf, page_indices
+from pdf_notes import AmbiguousBillPages, _page_notes, _word, bill_page_range, notes_from_pdf, page_indices
 
 
 def line(page, y, words):
@@ -57,6 +57,7 @@ def test_mixed_section_page_requires_specific_selection():
 
 @pytest.mark.parametrize(("visual", "logical"), [
     (")א(א36", "36א(א)"), ("20.5.2008", "20.5.2008"),
+    ("6,100,322", "6,100,322"), ("ךותמ ,18,857", "18,857, מתוך"),
     ("COVID- 19", "COVID-19"), (":דוסי־קוחל א36", "36א לחוק־יסוד:"),
 ])
 def test_visual_tokens_keep_ltr_runs(visual, logical):
@@ -86,3 +87,46 @@ def test_page_selection_uses_inclusive_pdf_numbers():
 def test_invalid_page_range_is_rejected(bounds):
     with pytest.raises(ValueError):
         page_indices(3, bounds)
+
+
+def test_sibling_bills_on_separate_pages_require_the_correct_range(monkeypatch):
+    # Word order and printed page numbers from the contents of Knesset issue 511.
+    cover = source_page()
+    line(cover, 291, [(400, 430, "דומע")])
+    line(cover, 310, [(40, 51, "42"), (52, 200, ". . . ."), (201, 435, "הנידמה אישנ :דוסי־קוח תעצה")])
+    line(cover, 326, [(40, 51, "43"), (52, 200, ". . . ."), (201, 435, "הנידמה רקבמ קוח תעצה")])
+
+    root = ET.Element("doc")
+    root.append(cover)
+    for phrase in ["הנידמה אישנ", "הנידמה רקבמ"]:
+        page = source_page()
+        heading(page)
+        line(page, 212, [(250, 350, phrase)])
+        root.append(page)
+
+    def poppler(*args, **kwargs):
+        return subprocess.CompletedProcess([], 0, ET.tostring(root, encoding="utf-8"))
+
+    monkeypatch.setattr(subprocess, "run", poppler)
+    url = "https://fs.knesset.gov.il//19/law/19_ls1_241242.PDF#page=2"
+    assert bill_page_range(url, 479138) == (2, 2)
+    assert bill_page_range(url, 999999) is None
+    with pytest.raises(AmbiguousBillPages):
+        notes_from_pdf("issue-511.pdf")
+    assert notes_from_pdf("issue-511.pdf", bill_page_range(url, 479138)) == "נשיא המדינה"
+
+    # The same split across pages in a single-bill issue is a valid continuation.
+    cover.remove(cover[-1])
+    root[-1][-1][0].text = "הריחבה ךילה"
+    assert notes_from_pdf("single-bill.pdf") == "נשיא המדינה\n\nהליך הבחירה"
+
+    root.remove(cover)
+    with pytest.raises(AmbiguousBillPages):
+        notes_from_pdf("unidentified-extract.pdf")
+
+    # A readable multi-bill cover on a scan must not fall through to whole-file OCR.
+    line(cover, 326, [(40, 51, "43"), (52, 200, ". . . ."), (201, 435, "ףסונ קוח תעצה")])
+    root.clear()
+    root.extend([cover, source_page()])
+    with pytest.raises(AmbiguousBillPages):
+        notes_from_pdf("scanned-booklet.pdf")

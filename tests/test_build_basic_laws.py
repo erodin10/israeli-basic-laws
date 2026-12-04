@@ -38,6 +38,16 @@ def test_publication_year_applies_only_to_page_references():
     ]
 
 
+def test_historical_citations_with_definite_article_and_page_marker():
+    # Knesset Wikisource revision 564653 uses both longhand and bare pages.
+    source = """{{ח:תיבה|ס״ח התשי״ח, עמ׳ 69|חוק-יסוד: הכנסת}};
+{{ח:תיבה|ס״ח התשי״ט, 146|תיקון מס׳ 1}},
+{{ח:תיבה|158|תיקון מס׳ 2}}, {{ח:תיבה|210|תיקון מס׳ 3}}"""
+    assert [entry["cite"] for entry in build.amendments(source)] == [
+        """ס"ח התשי"ח, עמ' 69""", 'ס"ח התשי"ט, 146', 'ס"ח התשי"ט, 158', 'ס"ח התשי"ט, 210',
+    ]
+
+
 def test_torah_study_publication_uses_the_gazette_page_not_the_issue():
     title = "חוק-יסוד: לימוד תורה"
     source = '{{ח:תיבה|ס״ח תשפ״ו, 3543|' + title + '}}{{ח:סוגר}}'
@@ -50,7 +60,8 @@ def test_torah_study_publication_uses_the_gazette_page_not_the_issue():
     assert build.render_revision(title, corrected)[1][0]["url"] == "https://example.org/new.pdf"
 
 
-def test_metadata_correction_is_committed_in_clean_git_environment(tmp_path, monkeypatch):
+@pytest.mark.parametrize("existing_empty", [False, True])
+def test_metadata_correction_is_committed_in_clean_git_environment(tmp_path, monkeypatch, existing_empty):
     title = "חוק-יסוד: השפיטה"
     original = "{{ח:תיבה|תשפ״ג, 548|label|https://example.org/old.pdf}}{{ח:סוגר}}\n" + "legal text " * 10
     corrected = original.replace("old.pdf", "new.pdf")
@@ -59,6 +70,8 @@ def test_metadata_correction_is_committed_in_clean_git_environment(tmp_path, mon
         for i, text in enumerate((original, corrected, corrected + "<!-- wiki cleanup -->"), 1)
     ]
     out = tmp_path / "out"
+    if existing_empty:
+        out.mkdir()
     monkeypatch.setattr(build.sys, "argv", ["build_basic_laws.py", str(out)])
     monkeypatch.setattr(build, "list_basic_laws", lambda: [title])
     monkeypatch.setattr(build, "fetch_revisions", lambda _: revisions)
@@ -90,3 +103,23 @@ def test_rebuild_preserves_existing_output_files(tmp_path, monkeypatch):
 
     assert original.read_text() == "keep this"
     assert not (out / ".git").exists()
+
+
+@pytest.mark.parametrize("existing_empty", [False, True])
+def test_output_filled_during_fetch_is_preserved(tmp_path, monkeypatch, existing_empty):
+    out = tmp_path / "out"
+    if existing_empty:
+        out.mkdir()
+
+    def fill_destination():
+        out.mkdir(exist_ok=True)
+        (out / "README.md").write_text("concurrent file")
+        return []
+
+    monkeypatch.setattr(build.sys, "argv", ["build_basic_laws.py", str(out)])
+    monkeypatch.setattr(build, "list_basic_laws", fill_destination)
+    with pytest.raises(SystemExit, match="Could not publish"):
+        build.main()
+
+    assert (out / "README.md").read_text() == "concurrent file"
+    assert list(out.iterdir()) == [out / "README.md"]

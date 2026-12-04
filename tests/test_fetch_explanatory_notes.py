@@ -8,6 +8,7 @@ PUBLISHED = "https://fs.knesset.gov.il/7/law/7_lsr_208438.pdf"
 
 
 def run_law(monkeypatch, tmp_path, amendments):
+    monkeypatch.chdir(tmp_path)
     law = tmp_path / "law.md"
     metadata = yaml.safe_dump({"title": "חוק לדוגמה", "amendments": amendments}, allow_unicode=True)
     law.write_text(f"---\n{metadata}---\n", encoding="utf-8")
@@ -50,12 +51,14 @@ def test_rebuild_keeps_curated_text_and_index_label(tmp_path, monkeypatch):
     directory.mkdir(parents=True)
     amendments = []
     cells = []
+    originals = {}
     for label, cell_label in [("תיקון (הוראת שעה)", "קריאה (OCR, מהצעת האב)"),
                               ("הוראות מעבר", "הצגה בכנסת (קישורים)")]:
         cite = 'ס"ח תשכ"ח, 232'
         amendments.append({"label": label, "cite": cite, "pdf": PUBLISHED})
         name = fetch.slug(f"{cite} {label}") + ".md"
-        (directory / name).write_text("טקסט בדוק", encoding="utf-8")
+        originals[name] = f"# דברי הסבר – {label}\n- פרסום: {cite} ([PDF]({PUBLISHED}))\n\n---\nטקסט בדוק"
+        (directory / name).write_text(originals[name], encoding="utf-8")
         cells.append(f"[{cell_label}]({name})")
     (directory / "README.md").write_text("\n".join(f"| x | y | {cell} |" for cell in cells))
     monkeypatch.setattr(fetch, "bill_for_pdf", lambda url: pytest.fail("unexpected lookup"))
@@ -66,7 +69,7 @@ def test_rebuild_keeps_curated_text_and_index_label(tmp_path, monkeypatch):
     index = (directory / "README.md").read_text()
     assert all(cell in index for cell in cells)
     assert '| הודעה |' in index and '| פסק דין |' in index
-    assert all(file.read_text() == "טקסט בדוק" for file in directory.glob("*.md") if file.name != "README.md")
+    assert all((directory / name).read_text() == content for name, content in originals.items())
 
 
 @pytest.mark.parametrize(("extension", "expected"), [("PDF", "PDF"), ("docx", "Word"), ("rtf", "RTF")])
@@ -75,7 +78,7 @@ def test_new_note_identifies_its_source_format(tmp_path, monkeypatch, extension,
     monkeypatch.setattr(fetch, "bill_for_pdf", lambda url: 1)
     monkeypatch.setattr(fetch, "first_reading", lambda bill_id: ({"Name": "bill"}, [doc]))
     monkeypatch.setattr(fetch, "cached_document", lambda url: b"document")
-    monkeypatch.setattr(fetch, "notes_from_pdf", lambda path: "הסבר")
+    monkeypatch.setattr(fetch, "notes_from_pdf", lambda path, page_range=None: "הסבר")
     monkeypatch.setattr(fetch, "doc_to_text", lambda data, ext: "דברי הסבר\nהסבר")
 
     cite = 'ס"ח תשפ"ו, 1'
@@ -94,7 +97,7 @@ def test_linux_without_converter_tries_remaining_documents(tmp_path, monkeypatch
     monkeypatch.setattr(fetch, "bill_for_pdf", lambda url: 1)
     monkeypatch.setattr(fetch, "first_reading", lambda bill_id: ({"Name": "bill"}, docs))
     monkeypatch.setattr(fetch, "cached_document", lambda url: b"document")
-    monkeypatch.setattr(fetch, "notes_from_pdf", lambda path: "הסבר")
+    monkeypatch.setattr(fetch, "notes_from_pdf", lambda path, page_range=None: "הסבר")
     directory = run_law(monkeypatch, tmp_path, [{"label": "תיקון", "cite": "1", "pdf": PUBLISHED}])
 
     assert "install LibreOffice Writer" in capsys.readouterr().err
@@ -109,7 +112,8 @@ def test_rebuild_restores_lost_links_only_index_cell(tmp_path, monkeypatch):
     directory = tmp_path / "notes" / "law"
     directory.mkdir(parents=True)
     note = directory / "1_תיקון.md"
-    note.write_text("# דברי הסבר\n\n---\n\n*הטקסט לא חולץ (סריקה). ראו הקישורים לעיל.*\n")
+    note.write_text(f"# דברי הסבר – תיקון\n- פרסום: 1 ([PDF]({PUBLISHED}))\n"
+                    "\n---\n\n*הטקסט לא חולץ (סריקה). ראו הקישורים לעיל.*\n")
     monkeypatch.setattr(fetch, "bill_for_pdf", lambda url: pytest.fail("unexpected lookup"))
     run_law(monkeypatch, tmp_path, [{"label": "תיקון", "cite": "1", "pdf": PUBLISHED}])
     assert f"[קישורים בלבד]({note.name})" in (directory / "README.md").read_text()
@@ -158,3 +162,54 @@ def test_notes_heading_is_distinct_from_a_reference_in_legislative_text():
     assert fetch.notes_section("כאמור בדברי הסבר קודמים\nנוסח הסעיף") is None
     assert fetch.notes_section("הצעת חוק\nדברי הסבר: טקסט ההסבר") == "טקסט ההסבר"
     assert fetch.notes_section("הצעת חוק\nדברי־הסבר\nטקסט ההסבר") == "טקסט ההסבר"
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["corrected-pdf", "unidentified-legacy-note"])
+def test_fetch_rejects_unverified_note_without_touching_it_or_index(tmp_path, monkeypatch, legacy):
+    directory = tmp_path / "notes" / "law"
+    directory.mkdir(parents=True)
+    previous = PUBLISHED.replace("208438", "123456")
+    note = directory / "1_תיקון.md"
+    header = "" if legacy else f"# דברי הסבר – תיקון\n- פרסום: 1 ([PDF]({previous}))\n\n---\n"
+    note.write_text(header + "תמלול שנבדק")
+    index = directory / "README.md"
+    index.write_text(f"| תיקון | [1]({previous}) | [קריאה]({note.name}) |\n")
+    snapshot = (note.read_bytes(), index.read_bytes())
+    with pytest.raises(ValueError, match="cannot reuse") as err:
+        run_law(monkeypatch, tmp_path, [{"label": "תיקון", "cite": "1", "pdf": PUBLISHED}])
+    assert str(note) in str(err.value) and PUBLISHED in str(err.value)
+    assert (note.read_bytes(), index.read_bytes()) == snapshot
+
+
+def test_fetch_extracts_and_cites_verified_pdf_pages(tmp_path, monkeypatch):
+    source = "https://example.org/bill.pdf"
+    monkeypatch.setattr(fetch, "bill_for_pdf", lambda url: 1)
+    docs = [{"FilePath": "https://example.org/bill.doc"}, {"FilePath": source}]
+    monkeypatch.setattr(fetch, "first_reading", lambda bill: ({}, docs))
+    def checked_source(url):
+        assert url == source
+        return b"document"
+    monkeypatch.setattr(fetch, "cached_document", checked_source)
+    monkeypatch.setattr(fetch, "bill_page_range", lambda url, bill: (2, 3) if (url, bill) == (source, 1) else None)
+
+    def extract(path, page_range):
+        assert page_range == (2, 3)
+        return "verified text"
+
+    monkeypatch.setattr(fetch, "notes_from_pdf", extract)
+    directory = run_law(monkeypatch, tmp_path, [{"label": "תיקון", "cite": "1", "pdf": PUBLISHED}])
+    assert f"({source}#page=2) (עמודי PDF 2–3) (Knesset BillID 1)" in (directory / "1_תיקון.md").read_text()
+
+
+def test_fetch_prefers_word_when_no_pdf_has_a_verified_scope(tmp_path, monkeypatch):
+    word = "https://example.org/bill.doc"
+    docs = [{"FilePath": word}, {"FilePath": "https://example.org/bill.pdf"}]
+    monkeypatch.setattr(fetch, "bill_for_pdf", lambda url: 1)
+    monkeypatch.setattr(fetch, "first_reading", lambda bill: ({}, docs))
+    monkeypatch.setattr(fetch, "cached_document", lambda url: b"document")
+    monkeypatch.setattr(fetch, "doc_to_text", lambda data, ext: "דברי הסבר\nהטקסט")
+    monkeypatch.setattr(fetch, "notes_from_pdf", lambda *args, **kwargs: pytest.fail("unexpected PDF read"))
+
+    directory = run_law(monkeypatch, tmp_path, [{"label": "תיקון", "cite": "1", "pdf": PUBLISHED}])
+    note = (directory / "1_תיקון.md").read_text()
+    assert f"[bill.doc]({word})" in note and note.endswith("הטקסט\n")

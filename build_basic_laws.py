@@ -189,7 +189,8 @@ def amendments(wikitext):
     out, journal, year = [], 'ס"ח', ""
     page = r"(?:[0-9]+|[IVXLCDM]+)"
     publication = re.compile(
-        rf'(?:(ס"ח|י"פ|ק"ת)\s+)?(?:(ת[א-ת"\']*)\s*,\s*)?({page}(?:\s*,\s*{page})*)'
+        rf'(?:(ס"ח|י"פ|ק"ת)\s+)?(?:(ה?ת[א-ת"\']*)\s*,\s*)?'
+        rf'((?:עמ[\'.]?\s+)?{page}(?:\s*,\s*{page})*)'
     )
     for m in re.finditer(r"\{\{ח:תיבה\|([^|}]*)\|?([^|}]*)\|?([^|}]*)\}\}", head):
         ref = m.group(1).strip().replace("״", '"').replace("׳", "'")
@@ -240,7 +241,7 @@ def git(repo, *args, env=None):
 
 
 def main():
-    repo = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "basic-laws")
+    repo = os.path.realpath(sys.argv[1] if len(sys.argv) > 1 else "basic-laws")
     if os.path.exists(repo) and (not os.path.isdir(repo) or os.listdir(repo)):
         sys.exit(f"Choose a new or empty output directory: {repo}")
 
@@ -260,7 +261,26 @@ def main():
         print(f"  {len(revs)} wiki revisions -> {sum(1 for e in events if e[1]==title)} text changes")
 
     events.sort(key=lambda e: e[0])
-    os.makedirs(os.path.join(repo, "laws"), exist_ok=True)
+    parent = os.path.dirname(repo)
+    os.makedirs(parent, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=parent) as temp:
+        staged = os.path.join(temp, "archive")
+        stats = write_history(staged, events)
+        try:
+            # POSIX rename replaces an empty directory atomically and refuses
+            # a populated one, including a repository created during the fetch.
+            if os.path.isdir(repo):
+                os.chmod(staged, os.stat(repo).st_mode)
+                if os.name == "nt":
+                    os.rmdir(repo)  # Windows rename requires an absent destination.
+            os.rename(staged, repo)
+        except OSError as exc:
+            sys.exit(f"Could not publish the rebuilt repository at {repo}: {exc}")
+    print(f"\nDone: {len(events)} commits in {repo} {stats}")
+
+
+def write_history(repo, events):
+    os.makedirs(os.path.join(repo, "laws"))
     git(repo, "init", "-q", "-b", "main")
     seen = {}          # title -> set of amendment keys already committed
     stats = {"amend": 0, "edit": 0, "init": 0}
@@ -318,7 +338,7 @@ Commit dates are wiki edit dates, not publication/effective dates; see the
     git(repo, "add", "README.md")
     git(repo, "-c", "user.name=basic-laws-bot", "-c", "user.email=bot@invalid",
         "commit", "-q", "-m", "Add README")
-    print(f"\nDone: {len(events)} commits in {repo} {stats}")
+    return stats
 
 
 if __name__ == "__main__":

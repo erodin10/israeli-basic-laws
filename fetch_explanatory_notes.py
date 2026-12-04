@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import yaml
-from pdf_notes import notes_from_pdf
+from pdf_notes import bill_page_range, notes_from_pdf
 
 ODATA = "https://knesset.gov.il/Odata/ParliamentInfo.svc"
 UA = "basic-laws-git-prototype/0.1 (research script)"
@@ -170,8 +170,19 @@ def indexed_notes(index):
     return {name: cell for cell, name in cells}
 
 
-def recovered_cell(note_file):
-    body = note_file.read_text(encoding="utf-8").partition("\n---\n")[2].strip()
+def read_existing_note(note_file, label, cite, url):
+    header, _, body = note_file.read_text(encoding="utf-8").partition("\n---\n")
+    lines = header.splitlines()
+    expected = f"- פרסום: {cite}" + (f" ([PDF]({url}))" if url else "")
+    saved = [line for line in lines if line.startswith("- פרסום:")]
+    if lines[:1] != [f"# דברי הסבר – {label}"] or saved != [expected]:
+        raise ValueError(f"{note_file}: cannot reuse this note for {label}. "
+                         f"Expected {expected!r}, found {saved!r}. "
+                         "Check the saved note against the publication before relinking it.")
+    return header, body.strip()
+
+
+def recovered_cell(note_file, body):
     if body.startswith("*הטקסט לא חולץ"):
         label = "קישורים בלבד"
     elif body.startswith("> לא נמצאו דברי הסבר כתובים"):
@@ -183,20 +194,45 @@ def recovered_cell(note_file):
     return f"[{label}]({note_file.name})"
 
 
-def publications_for_targeted_extraction():
-    # These booklets need the page range or mixed-bill handling in the merge step.
-    selected = set()
-    for source in Path("agent-results").glob("*.json"):
+def source_location(url, page_range):
+    if not page_range:
+        return url, ""
+    first, last = page_range
+    return f"{urllib.parse.urldefrag(url).url}#page={first}", f" (עמודי PDF {first}–{last})"
+
+
+def read_research_manifests():
+    entries, plenary = [], {}
+    for source in sorted(Path("agent-results").glob("*.json")):
         batch = json.loads(source.read_text(encoding="utf-8"))
         if isinstance(batch, list):
-            selected.update(item["pub"] for item in batch
-                            if item.get("pub") and (item.get("pages") or item.get("mixed_bills")))
-    return selected
+            entries.extend(batch)
+        elif isinstance(batch, dict) and isinstance(batch.get("plenary"), dict):
+            plenary.update(batch["plenary"])
+        else:
+            raise ValueError(f"Unknown agent-results format: {source}")
+    return entries, plenary
+
+
+def research_entry_for_publication(entries, url, cite, law):
+    stem = Path(urllib.parse.urlsplit(url or "").path).stem
+    for entry in entries:
+        if entry.get("pub") and entry["pub"] == stem:
+            return entry
+    return next((entry for entry in entries if not entry.get("pub")
+                 and entry.get("cite") == cite and entry.get("law") == law), None)
+
+
+def missing_primary_documents(header, entry):
+    linked = set(re.findall(r"^\s*- <([^>]+)>", header, re.M))
+    return [url for url in entry["docs"] if url not in linked]
 
 
 def main():
     stats = {"existing": 0, "non_bill": 0, "ok": 0, "no_bill": 0, "no_doc": 0, "no_notes": 0, "unreadable": 0}
-    targeted = publications_for_targeted_extraction()
+    entries, _ = read_research_manifests()
+    targeted = {entry["pub"] for entry in entries if entry.get("pub") and
+                (entry.get("pages") or entry.get("mixed_bills") or entry.get("verified_transcript"))}
     for path in sorted(sys.argv[1:] or glob.glob("laws/*.md")):
         fm = yaml.safe_load(open(path, encoding="utf-8").read().split("---\n")[1])
         law = os.path.splitext(os.path.basename(path))[0]
@@ -217,7 +253,8 @@ def main():
                 continue
             note_file = law_dir / (slug(f"{cite} {label}") + ".md")
             if note_file.is_file():
-                cell = existing_cells.get(note_file.name) or recovered_cell(note_file)
+                _, body = read_existing_note(note_file, label, cite, url)
+                cell = existing_cells.get(note_file.name) or recovered_cell(note_file, body)
                 rows.append((label, cite, url, cell))
                 stats["existing"] += 1
                 continue
@@ -229,6 +266,10 @@ def main():
                 stats["no_bill"] += 1; status = "לא נמצאה הצעת חוק"
             else:
                 bill, docs = first_reading(bill_id)
+                # An unbounded Word copy of a multi-bill booklet can include its
+                # neighbors' notes. Use the verified PDF pages when available.
+                scoped_docs = [doc for doc in docs if bill_page_range(doc["FilePath"], bill_id)]
+                docs = scoped_docs or docs
                 text = None
                 unreadable = False
                 for doc in docs:
@@ -238,12 +279,14 @@ def main():
                         unreadable = True
                         continue
                     ext = os.path.splitext(src)[1].lower().lstrip(".")
+                    page_range = None
                     if ext == "pdf":
+                        page_range = bill_page_range(src, bill_id)
                         with tempfile.NamedTemporaryFile(suffix=".pdf") as tf:
                             tf.write(data)
                             tf.flush()
                             try:
-                                text = notes_from_pdf(tf.name)
+                                text = notes_from_pdf(tf.name, page_range=page_range)
                             except Exception as e:
                                 print(f"Could not read {src}: {e}", file=sys.stderr)
                                 unreadable = True
@@ -267,11 +310,12 @@ def main():
                     source_format = {"pdf": "PDF", "rtf": "RTF"}.get(ext, "Word")
                     status = f"[קריאה]({note_file.name})"
                     existing_cells[note_file.name] = status
+                    source_url, page_label = source_location(src, page_range)
                     with atomic_output(note_file, "w", encoding="utf-8") as f:
                         f.write(f"# דברי הסבר – {label}\n\n"
                                 f"- חוק: {fm['title']}\n- פרסום: {cite} ([PDF]({url}))\n"
                                 f"- הצעת החוק: {bill.get('Name','')}\n"
-                                f"- מקור: [{os.path.basename(src)}]({src}) "
+                                f"- מקור: [{os.path.basename(src)}]({source_url}){page_label} "
                                 f"(Knesset BillID {bill_id})\n\n"
                                 f"> טקסט שחולץ אוטומטית מקובץ {source_format} של הצעת החוק; ייתכנו שגיאות עימוד. "
                                 "הנוסח המחייב הוא זה שבפרסום הרשמי.\n\n---\n\n" + text + "\n")

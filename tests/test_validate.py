@@ -55,3 +55,18 @@ def test_amendment_rows_match_law_metadata_and_count(corpus):
     errors = validate(root)
     assert len([e for e in errors if "missing amendment row" in e and "/amendment.pdf" in e]) == 1
     assert len([e for e in errors if "unexpected amendment row" in e and "/unrelated.pdf" in e]) == 2
+
+
+def test_repeated_amendment_rows_must_agree_about_the_note(corpus):
+    root, index, row, _ = corpus
+    law = root / "laws" / "law.md"
+    source = law.read_text(encoding="utf-8")
+    start = source.index("  - label:")
+    end = source.index("  - label:", start + 1)
+    law.write_text(source[:end] + source[start:end] + source[end:], encoding="utf-8")
+    index.write_text(row + row, encoding="utf-8")
+    assert validate(root) == []
+
+    missing = row[:row.rindex(" | [קריאה")] + " | לא אותרו דברי הסבר במסמך |\n"
+    index.write_text(row + missing, encoding="utf-8")
+    assert any("conflicting note cells" in error for error in validate(root))

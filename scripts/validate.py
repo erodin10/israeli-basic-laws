@@ -54,6 +54,7 @@ def check_index(index, expected, errors):
             errors.append(f"{index}: missing notes index")
         return
     found = Counter()
+    note_cells = {}
     linked = set()
     for lineno, line in enumerate(index.read_text(encoding="utf-8").splitlines(), 1):
         line = line.strip()
@@ -66,7 +67,10 @@ def check_index(index, expected, errors):
             errors.append(f"{index}:{lineno}: invalid notes row")
             continue
         label, publication, note = cells
-        found[label, publication] += 1
+        amendment = (label, publication)
+        found[amendment] += 1
+        if note_cells.setdefault(amendment, note) != note:
+            errors.append(f"{index}:{lineno}: conflicting note cells for repeated amendment: {amendment}")
         if note.startswith("["):
             # The note cell contains exactly one link. Reading the whole cell
             # preserves parentheses in filenames, including nested parentheses.

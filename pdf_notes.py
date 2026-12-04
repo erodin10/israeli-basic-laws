@@ -3,16 +3,50 @@ import re
 import statistics
 import subprocess
 from dataclasses import dataclass
+from pathlib import PurePosixPath
+from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
 
 # Poppler gives visual glyphs from left to right. Hebrew tokens must be
 # reversed, keeping digit groups (e.g. 11280/02 and 20.5.2008) intact.
-LTR = re.compile(r"[A-Za-z0-9]+(?:[ ]*[./:-][ ]*[A-Za-z0-9]+)*")
+LTR = re.compile(r"[A-Za-z0-9]+(?:(?:[ ]*[./:-][ ]*|(?<=\d),(?=\d))[A-Za-z0-9]+)*")
 MIRROR = str.maketrans("()[]", ")(][")
 LABEL = re.compile(r"(?:כללי|(?:ל?סעי(?:ף|פים)|פרק)(?:\s+[0-9א-ת.,–־() -]+)?)")
 LABEL_TAIL = re.compile(r"(?:ו?\d+[א-ת]?|עד|[–־,\-ו])(?:[0-9א-ת.,–־() -]*)")
 CONTROL = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+# Inclusive, one-based PDF pages, checked against the bill title and the
+# booklet's printed contents. A Knesset document can contain several bills.
+# The first two files are extracts of a larger booklet (the second has no cover).
+BILL_PDF_PAGES = {
+    ("17_ls1_566614.pdf", 243222): (2, 3),   # printed 306–307
+    ("18_ls1_566840.pdf", 343929): (1, 2),   # starts at the Basic Law title
+    ("19_ls1_228624.pdf", 480895): (2, 4),   # printed 260–262; next bill at 264
+    ("19_ls1_233145.pdf", 478162): (2, 2),   # printed 18
+    ("19_ls1_241242.pdf", 479138): (2, 2),   # printed 42
+    ("19_ls1_271721.pdf", 540974): (2, 2),   # printed 60
+    ("20_ls1_312434.pdf", 568148): (2, 5),   # printed 884–887
+    ("20_ls1_315390.pdf", 569859): (2, 2),   # printed 8
+    ("20_ls1_322493.pdf", 576114): (2, 3),   # printed 74–75
+    ("20_ls1_392649.pdf", 578934): (2, 2),   # printed 24
+    ("20_ls1_397009.pdf", 2025749): (2, 4),  # printed 204–206
+    ("23_ls1_569430.pdf", 2087638): (2, 11), # printed 16–25
+    ("23_ls1_572825.pdf", 2088342): (2, 7),  # printed 28–33
+    ("25_ls1_1792677.pdf", 2201200): (2, 3), # printed 32–33
+}
+
+
+class AmbiguousBillPages(ValueError):
+    """The bill's notes cannot be distinguished from other bills in the PDF."""
+
+
+def bill_page_range(source_url, bill_id):
+    url = urlsplit(source_url)
+    if url.hostname == "fs.knesset.gov.il":
+        return BILL_PDF_PAGES.get((PurePosixPath(url.path).name.lower(), bill_id))
+    return None
 
 
 @dataclass(frozen=True)
@@ -114,7 +148,7 @@ def _page_notes(page, mirror=False):
     if not headings:
         return ""
     if max(headings) - min(headings) > 16:
-        raise ValueError("Multiple explanatory-note sections on one PDF page")
+        raise AmbiguousBillPages("Multiple explanatory-note sections on one PDF page")
     # The printed pagination lies below the content frame. Footnotes for the
     # bill start with a separate small marker at the right-hand bottom margin.
     start = max(headings)
@@ -148,6 +182,25 @@ def page_indices(page_count, page_range=None):
     return range(first - 1, last)
 
 
+def _cover_bill_count(page):
+    """Count complete bill entries on a standard Knesset contents page."""
+    rows = []
+    for line in page.findall(".//{*}line"):
+        words = sorted((_word(el) for el in line.findall("{*}word")), key=lambda w: -w.right)
+        if words:
+            rows.append((min(w.top for w in words), _text(words)))
+    header_positions = [y for y, text in rows if text == "עמוד"]
+    if len(header_positions) != 1:
+        return None
+    contents = " ".join(text for y, text in sorted(rows) if y > header_positions[0])
+    # Each item ends with a run of dots (or cedilla glyphs in older font maps)
+    # and a printed page number. Additional or unreadable entries need a range.
+    entries = re.split(r"(?:[.¸]\s*){3,}\d+\b", contents)
+    if len(entries) > 1 and contents.startswith("הצעת חוק") and not entries[-1].strip():
+        return len(entries) - 1
+    return None
+
+
 def notes_from_pdf(path, page_range=None):
     try:
         result = subprocess.run(["pdftotext", "-bbox-layout", str(path), "-"],
@@ -165,9 +218,21 @@ def notes_from_pdf(path, page_range=None):
     mirrored = any(re.fullmatch(r"\)[0-9א-ת]{1,3}\(", t) for t in tokens)
     mirror = literal >= 2 and not mirrored
     sections = [_page_notes(pages[i], mirror) for i in page_indices(len(pages), page_range)]
+    if page_range is None and len(pages) > 1:
+        count = _cover_bill_count(pages[0])
+        if count != 1 and (count is not None or any(sections)):
+            raise AmbiguousBillPages("Select the bill's PDF pages before extracting this booklet")
     return "\n\n".join(filter(None, sections)) or None
 
 
 if __name__ == "__main__":
-    import sys
-    print(notes_from_pdf(sys.argv[1]))
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pdf")
+    parser.add_argument("--pages", nargs=2, type=int, metavar=("FIRST", "LAST"),
+                        help="inclusive physical PDF page numbers for this bill")
+    args = parser.parse_args()
+    try:
+        print(notes_from_pdf(args.pdf, args.pages))
+    except ValueError as exc:
+        parser.error(str(exc))
