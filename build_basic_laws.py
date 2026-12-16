@@ -14,6 +14,14 @@ API = "https://he.wikisource.org/w/api.php"
 UA = "basic-laws-git-prototype/0.1 (research script)"
 CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".cache")
 JUDICIARY_AMENDMENT_4 = "https://fs.knesset.gov.il/25/law/25_lsr_6165425.pdf"
+JUDICIARY_AMENDMENT_4_REPEAL = "https://fs.knesset.gov.il/26/law/26_lsr_17014982.pdf"
+JUDICIARY_AMENDMENT_4_REPEAL_CITE = 'ס"ח תשפ"ז, 2'
+JUDICIARY_AMENDMENT_4_REPEAL_LABEL = "תיקון מס' 4 (ביטול)"
+JUDICIARY_AMENDMENT_4_HISTORY = (
+    "https://github.com/erodin10/israeli-basic-laws/blob/"
+    "10f787a16462714478b8006a32fce7f3bb428084/laws/"
+    "%D7%94%D7%A9%D7%A4%D7%99%D7%98%D7%94.md"
+)
 
 
 def api(**params):
@@ -261,6 +269,27 @@ def render_revision(title, wikitext, *, revision_id=None):
     cites = amendments(wikitext)
     if title == "חוק-יסוד: השפיטה" and revision_id == 3019763:
         md = judiciary_amendment_4_overlay(md)
+    if title == "חוק-יסוד: השפיטה":
+        for entry in cites:
+            if (entry["label"], entry["cite"]) == (
+                JUDICIARY_AMENDMENT_4_REPEAL_LABEL, JUDICIARY_AMENDMENT_4_REPEAL_CITE
+            ):
+                entry["url"] = JUDICIARY_AMENDMENT_4_REPEAL
+        if revision_id == 3107932:
+            heading = "## תוכן עניינים"
+            note = (
+                "> **הערת ארכיון:** [ביטול תיקון מס' 4]"
+                f"({JUDICIARY_AMENDMENT_4_REPEAL}#page=2) פורסם ונכנס לתוקף "
+                "ב־13 בדצמבר 2026 (ספר החוקים 3580, עמ׳ 2). "
+                "סעיף 2 לחוק המבטל השיב את ההוראות לנוסחן ערב תחילת תיקון מס׳ 4. "
+                f"[הנוסח ההיסטורי]({JUDICIARY_AMENDMENT_4_HISTORY}) "
+                "מתעד את תיקון מס׳ 4, שתחילתו ב־10 בנובמבר 2026, "
+                "ואת הוראת המעבר שבסעיף 3 לתיקון. חלון התוקף אינו מעיד "
+                "שהוקמה ועדה לפי התיקון או שנעשה שימוש במניין החוקי שנקבע בו."
+            )
+            if md.count(heading) != 1:
+                raise ValueError("Unexpected heading in the pinned Judiciary repeal revision")
+            md = md.replace(heading, note + "\n\n" + heading, 1)
     if title == "חוק-יסוד: לימוד תורה":
         # The original Wikisource citation gives the booklet number as the page.
         # The gazette lists booklet 3543, page 752. Keep the wiki revision as source.

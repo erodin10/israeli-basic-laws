@@ -7,9 +7,11 @@ Wikisource (ספר החוקים הפתוח), dated by the Wikisource edit time.
 **Not an official source.** The binding text is the one published in רשומות.
 Commit dates are wiki edit dates, not publication/effective dates; see the
 `amendments` list in each file's front-matter for the ס"ח citations.
-The pinned Judiciary revision 3019763 includes an explicitly cited Gazette
-correction for amendment 4. The archive retains the pre-amendment wording,
-and shows the amendment's commencement and transition provisions separately.
+The [current Judiciary text](laws/השפיטה.md) includes the repeal of amendment 4
+effective December 13, 2026 ([Gazette 3580, p. 2](https://fs.knesset.gov.il/26/law/26_lsr_17014982.pdf#page=2)).
+The [historical text](https://github.com/erodin10/israeli-basic-laws/blob/10f787a16462714478b8006a32fce7f3bb428084/laws/%D7%94%D7%A9%D7%A4%D7%99%D7%98%D7%94.md)
+remains available: pinned revision 3019763 retains the separately sourced
+five-member quorum and the commencement and transition provisions of amendment 4.
 
     git log --follow -p laws/הכנסת.md                # every change to one law
     git blame laws/הממשלה.md                         # who/when for each line

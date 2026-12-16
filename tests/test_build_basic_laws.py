@@ -169,3 +169,35 @@ def test_judiciary_gazette_overlay_is_revision_scoped():
 def test_judiciary_overlay_rejects_unexpected_pinned_text():
     with pytest.raises(ValueError, match="Unexpected text"):
         build.render_revision("חוק-יסוד: השפיטה", "unexpected revision", revision_id=3019763)
+
+
+def test_judiciary_repeal_restores_prior_text_and_links_gazette():
+    title = "חוק-יסוד: השפיטה"
+    raw = """{{ח:תיבה|ס״ח תשפ״ז, 2|תיקון מס׳ 4 (ביטול)}}.
+{{ח:קטע2||תוכן עניינים}}
+{{ח:סעיף|4|מינוי שופטים}}
+{{ח:תת|(ב)}} שני נציגים של לשכת עורכי הדין.
+{{ח:תת|(ג)}} הועדה רשאית לפעול אף אם פחת מספר חבריה, כל עוד לא פחת משבעה.
+{{ח:תת|(ד)}} (בוטל).
+{{ח:תת|(ה)}} (בוטל).
+{{ח:תת|(ו)}} (בוטל).
+{{ח:סעיף|4א}} (בוטל).
+{{ח:סעיף|4ב}} (בוטל)."""
+    md, citations = build.render_revision(title, raw, revision_id=3107932)
+    assert citations[-1] == {
+        "cite": 'ס"ח תשפ"ז, 2',
+        "label": "תיקון מס' 4 (ביטול)",
+        "url": build.JUDICIARY_AMENDMENT_4_REPEAL,
+    }
+    assert build.JUDICIARY_AMENDMENT_4_REPEAL + "#page=2" in md
+    assert build.JUDICIARY_AMENDMENT_4_HISTORY in md
+    assert "13 בדצמבר 2026" in md and "10 בנובמבר 2026" in md
+    assert "שני נציגים של לשכת עורכי הדין" in md
+    assert "כל עוד לא פחת משבעה." in md
+    assert "המניין החוקי בישיבותיה הוא חמישה חברים" not in md
+    for subsection in "דהו":
+        assert f"- ({subsection}) (בוטל)." in md
+    for section in ("4א", "4ב"):
+        assert f"### סעיף {section}" in md
+    other, other_cites = build.render_revision("חוק-יסוד: הכנסת", raw, revision_id=3107932)
+    assert "הערת ארכיון" not in other and not other_cites[-1]["url"]

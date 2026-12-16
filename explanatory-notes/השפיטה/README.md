@@ -9,3 +9,4 @@
 | תיקון מס' 3 | [ס"ח תשפ"ג, 548](https://fs.knesset.gov.il/25/law/25_lsr_2997865.pdf) | [קריאה](סח_תשפג,_548_תיקון_מס'_3.md) |
 | התנועה למען איכות השלטון בישראל נ' הכנסת | [בג"ץ 5658/23](https://supremedecisions.court.gov.il/Home/Download?path=HebrewVerdicts/23/580/056/V31&fileName=23056580_V31.pdf&type=4) | פסק דין |
 | תיקון מס' 4 | [ס"ח תשפ"ה, 434](https://fs.knesset.gov.il/25/law/25_lsr_6165425.pdf) | [קריאה](סח_תשפה,_434_תיקון_מס'_4.md) |
+| תיקון מס' 4 (ביטול) | [ס"ח תשפ"ז, 2](https://fs.knesset.gov.il/26/law/26_lsr_17014982.pdf) | [קריאה](סח_תשפז,_2_תיקון_מס'_4_(ביטול).md) |
